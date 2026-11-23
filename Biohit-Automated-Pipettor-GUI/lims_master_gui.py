@@ -1,8 +1,8 @@
 from PIL import Image, ImageTk
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import json, logging, threading, time, os, subprocess, math, sys, traceback, webbrowser, csv, socket
-from typing import Optional, Dict, List, Any
+import json, logging, threading, time, os, subprocess, math, sys, traceback, webbrowser, csv, socket, shutil
+from typing import Optional, Dict, List, Any, Tuple
 from datetime import datetime, timedelta
 import ctypes  # Native Windows library for ghost mouse
 from working import LIMSOrchestrator, Labware, DeckSlot, Pipettor
@@ -105,7 +105,7 @@ class LIMSMasterApp:
 
         prof_cfg = (PROFILE_CONFIGS or {}).get(self.active_profile_id, {})
         is_multi = prof_cfg.get("is_multichannel", True if ("8x" in self.active_profile_id or "10ul" in self.active_profile_id) else False)
-        prof_tip_vol = float(prof_cfg.get("tip_volume", 10.0 if "10ul" in self.active_profile_id else (1000.0 if "1000" in self.active_profile_id else 200.0)))
+        prof_tip_vol = float(prof_cfg.get("tip_volume", 10.0 if "10ul" in self.active_profile_id else (1000.0 if "1000" in self.active_profile_id else (300.0 if "300" in self.active_profile_id else 250.0))))
 
         # Hardware Initialization & Calibration Setup
         self.lims = LIMSOrchestrator(hardware=Pipettor(tip_volume=prof_tip_vol, multichannel=is_multi))
@@ -125,6 +125,8 @@ class LIMSMasterApp:
         self.is_running = False
         self.is_aborted = False
         self.has_air_cushion = False
+        self.air_cushion_ul = 0.0
+        self.tip_liquid_ul = 0.0
         self.pause_event = threading.Event()
         self.pause_event.set()
 
@@ -146,16 +148,17 @@ class LIMSMasterApp:
 
         # Default profile heights ensuring no missing keys
         default_profile_heights = {
-            "tip_rack_pickup_approach_z": 50.0 if "10ul" in self.active_profile_id else 75.0,
+            "tip_rack_pickup_approach_z": 50.0 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 75.0,
             "tip_rack_collar_z": 64.97 if "10ul" in self.active_profile_id else 86.36,
-            "tip_rack_pickup_limit_z": 75.0 if "10ul" in self.active_profile_id else 98.0,
-            "tip_pickup_extra_press_mm": 2.50,
+            "tip_rack_pickup_limit_z": 75.0 if "10ul" in self.active_profile_id else (92.0 if "300" in self.active_profile_id else 98.0),
+            "tip_pickup_extra_press_mm": 1.50 if "300" in self.active_profile_id else 2.50,
             "tip_rack_discard_z": 40.50,
-            "ehm_aspirate_z": 78.40 if "10ul" in self.active_profile_id else 24.17,
-            "ehm_dispense_z": 68.43 if "10ul" in self.active_profile_id else 14.17,
-            "plate96_aspirate_z": 78.40,
-            "plate96_dispense_z": 68.43,
-            "reservoir_aspirate_z": 58.34 if "10ul" in self.active_profile_id else 90.42,
+            "ehm_aspirate_z": 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 24.17,
+            "ehm_dispense_z": 62.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 14.17,
+            "plate96_aspirate_z": 98.72 if "300" in self.active_profile_id else 78.40,
+            "plate96_dispense_z": 98.72 if "300" in self.active_profile_id else 68.43,
+            "plate96_dmso_dispense_z": 98.72 if "300" in self.active_profile_id else 68.43,
+            "reservoir_aspirate_z": 58.34 if "10ul" in self.active_profile_id else (86.0 if "300" in self.active_profile_id else 90.42),
             "waste_dispense_z": 8.37,
             "waste_tip_drop_z": 8.37,
             "eight_ch_x_offset": 0.0,
@@ -166,6 +169,19 @@ class LIMSMasterApp:
             if k not in self.calibrated_heights:
                 self.calibrated_heights[k] = v
 
+        if "300" in self.active_profile_id:
+            if float(self.calibrated_heights.get("plate96_aspirate_z", 98.72)) in (78.4, 78.40, 97.52):
+                self.calibrated_heights["plate96_aspirate_z"] = 98.72
+            if float(self.calibrated_heights.get("plate96_dispense_z", 98.72)) in (68.43, 78.4, 78.40, 97.52):
+                self.calibrated_heights["plate96_dispense_z"] = 98.72
+            if float(self.calibrated_heights.get("tip_rack_pickup_limit_z", 92.0)) <= 88.0:
+                self.calibrated_heights["tip_rack_pickup_limit_z"] = 92.0
+            if float(self.calibrated_heights.get("plate96_dmso_dispense_z", 98.72)) in (75.0, 75.00, 68.43, 97.52):
+                self.calibrated_heights["plate96_dmso_dispense_z"] = 98.72
+            self.calibrated_heights.setdefault("plate96_dmso_dispense_z", 98.72)
+        self.last_aspirate_slot = None
+        self.last_aspirate_lw_kind = None
+
         if "10ul" in self.active_profile_id:
             self.calibrated_heights.setdefault("tip_10ul_collar_z", self.calibrated_heights.get("tip_rack_collar_z", 64.97))
             self.calibrated_heights.setdefault("tip_10ul_limit_z", self.calibrated_heights.get("tip_rack_pickup_limit_z", 75.0))
@@ -173,6 +189,7 @@ class LIMSMasterApp:
             self.calibrated_heights.setdefault("tip_10ul_extra_press_mm", self.calibrated_heights.get("tip_pickup_extra_press_mm", 2.50))
             self.calibrated_heights.setdefault("reservoir_7_aspirate_z", self.calibrated_heights.get("reservoir_aspirate_z", 58.34))
             self.calibrated_heights.setdefault("reservoir_7_dispense_z", self.calibrated_heights.get("waste_dispense_z", 8.37))
+            self.calibrated_heights.setdefault("piston_steps_per_ul", 20.0)
 
         self.head_mode_var = tk.StringVar(
             value=prof_cfg.get("head_name", "8-Channel Multi (1-10 µL)" if "10ul" in self.active_profile_id else "8×1000 µL (8-Channel Manifold)")
@@ -202,8 +219,16 @@ class LIMSMasterApp:
         # Live Jogging & Keyboard Control State
         self.jog_step_var = tk.DoubleVar(value=1.0)
         self.jog_z_clearance_var = tk.BooleanVar(value=False)
+
+        # User-Configured Run Bottom Clearance (Less Deep) Offsets per Slot
+        self.run_z_clearance_offsets = {}
         self.jog_nudge_btns = []
         self._jogging_in_progress = False
+
+        # Mid-Protocol Z-Axis Homing State (Compensates for cumulative downward Z drift every 1 step)
+        self.mid_protocol_z_home_var = tk.BooleanVar(value=True)
+        self.mid_protocol_z_home_interval_var = tk.IntVar(value=1)
+        self.z_home_step_counter = 0
 
         # 1. Automated Session Logging State
         self.session_abort_status = None
@@ -302,13 +327,30 @@ class LIMSMasterApp:
 
         # Submenu 2: 300 µL Single-Channel [Prepping DMSO-Drug]
         m300 = tk.Menu(protocolmenu, tearoff=0)
+        m300.add_command(label="🟢 Prepping DMSO-Drug Serial Dilution (3x Plate - 200 µL Limit)...", command=self.action_load_300ul_dmso_dilution_3x_plate)
+        m300.add_command(label="🟢 Prepping DMSO-Drug Serial Dilution (1x Plate - 200 µL Limit)...", command=self.action_load_300ul_dmso_dilution_1x_plate)
         m300.add_command(label="🟢 Prepping DMSO-Drug Serial Dilution (96-Well Plate)...", command=self.action_load_300ul_dmso_dilution)
+        m300.add_separator()
+        m300.add_command(label="🟢 Drug Addition to EHM Plates (7.5 µL) + Mix", command=lambda: self.action_load_300ul_drug_addition(7.5))
+        m300.add_command(label="🟢 Drug Addition to EHM Plates (5.0 µL) + Mix", command=lambda: self.action_load_300ul_drug_addition(5.0))
         protocolmenu.add_cascade(label="300 µL Single-Channel [Prepping DMSO-Drug]", menu=m300)
 
         # Submenu 3: 8-Channel Multi (1-10 µL) [Drug Addition to EHM]
         m10ch = tk.Menu(protocolmenu, tearoff=0)
+        m10ch.add_command(label="🟢 3x [8-Tip Both Plates] Drug Addition to EHM (7.5 µL) + Mix", command=lambda: self.action_load_10ul_3x_8tip_both_plates(7.5))
+        m10ch.add_command(label="🟢 3x [8-Tip Both Plates] Drug Addition to EHM (5.0 µL) + Mix", command=lambda: self.action_load_10ul_3x_8tip_both_plates(5.0))
+        m10ch.add_command(label="🟢 3x [8-Tip Both Plates] Drug Addition to EHM (1.5 µL) + Mix", command=lambda: self.action_load_10ul_3x_8tip_both_plates(1.5))
+        m10ch.add_command(label="🟢 3x [8-Tip Both Plates] Drug Addition to EHM (1.25 µL) + Mix", command=lambda: self.action_load_10ul_3x_8tip_both_plates(1.25))
+        m10ch.add_separator()
+        m10ch.add_command(label="🟢 [5-Tip Parallel] Drug Addition to EHM (7.5 µL) + Mix (~8 mins)", command=lambda: self.action_load_10ul_parallel_drug_addition(7.5))
+        m10ch.add_command(label="🟢 [5-Tip Parallel] Drug Addition to EHM (5.0 µL) + Mix (~8 mins)", command=lambda: self.action_load_10ul_parallel_drug_addition(5.0))
+        m10ch.add_command(label="🟢 [5-Tip Parallel] Drug Addition to EHM (1.5 µL) + Mix (~8 mins)", command=lambda: self.action_load_10ul_parallel_drug_addition(1.5))
+        m10ch.add_command(label="🟢 [5-Tip Parallel] Drug Addition to EHM (1.25 µL) + Mix (~8 mins)", command=lambda: self.action_load_10ul_parallel_drug_addition(1.25))
+        m10ch.add_separator()
         m10ch.add_command(label="🟢 [Triplicate Assay] Drug Addition to EHM (7.5 µL) + Mix", command=lambda: self.action_load_10ul_triplicate_drug_addition(7.5))
         m10ch.add_command(label="🟢 [Triplicate Assay] Drug Addition to EHM (5.0 µL) + Mix", command=lambda: self.action_load_10ul_triplicate_drug_addition(5.0))
+        m10ch.add_command(label="🟢 [Triplicate Assay] Drug Addition to EHM (1.5 µL) + Mix", command=lambda: self.action_load_10ul_triplicate_drug_addition(1.5))
+        m10ch.add_command(label="🟢 [Triplicate Assay] Drug Addition to EHM (1.25 µL) + Mix", command=lambda: self.action_load_10ul_triplicate_drug_addition(1.25))
         protocolmenu.add_cascade(label="8-Channel Multi (1-10 µL) [Drug Addition to EHM]", menu=m10ch)
 
         menubar.add_cascade(label="Protocols", menu=protocolmenu)
@@ -324,7 +366,7 @@ class LIMSMasterApp:
         hwmenu.add_command(label="Switch to 8-Channel Multi (1-10 µL) [Drug Addition to EHM]", command=lambda: self.switch_pipettor_head("8-Channel Multi (1-10 µL)"))
         hwmenu.add_separator()
         hwmenu.add_command(label="Reset / Home Pipette Head", command=self.quick_home_head)
-        hwmenu.add_command(label="Retract to Safe Z (0 mm)", command=self.quick_safe_z)
+        hwmenu.add_command(label="Retract & Home Z-Axis Only (0 mm, Preserve Tip)", command=self.quick_safe_z)
         hwmenu.add_separator()
         hwmenu.add_command(label="📐 Slot Z-Verification Tool...", command=self.action_open_slot_z_verification)
         hwmenu.add_command(label="8-Channel Calibrated Heights & Depths...", command=self.action_open_8ch_height_settings)
@@ -416,15 +458,27 @@ class LIMSMasterApp:
             disp = self.profile_manager.get_display_name(pid) if getattr(self, "profile_manager", None) else str(pid)
             folder_name = disp.replace(":", "-").replace("/", "-").replace("\\", "-").strip()
 
-        # Primary target: C:\labhub\import\Robolab Machine Logs\<Machine Folder>
-        primary_base = os.environ.get("ROBOLAB_LOGS_DIR", r"C:\labhub\import\Robolab Machine Logs")
-        if sys.platform.startswith("win") or os.name == "nt" or "ROBOLAB_LOGS_DIR" in os.environ or os.path.exists(primary_base):
-            try:
-                target_dir = os.path.join(primary_base, folder_name)
-                os.makedirs(target_dir, exist_ok=True)
-                return target_dir
-            except Exception as e:
-                self.logger.warning(f"Could not access primary log folder '{primary_base}': {e}")
+        # Priority targets for Windows / lab machine:
+        # User requested directory: C:\Users\labhub.Hzphw-foc4815\Documents\temp logs
+        win_temp_logs_explicit = r"C:\Users\labhub.Hzphw-foc4815\Documents\temp logs"
+        win_temp_logs_user = os.path.join(os.path.expanduser("~"), "Documents", "temp logs") if sys.platform.startswith("win") else None
+
+        candidates = [
+            os.environ.get("ROBOLAB_LOGS_DIR"),
+            win_temp_logs_explicit,
+            win_temp_logs_user,
+            r"C:\labhub\import\Robolab Machine Logs",
+        ]
+        for base in candidates:
+            if not base:
+                continue
+            if sys.platform.startswith("win") or os.name == "nt" or "ROBOLAB_LOGS_DIR" in os.environ or os.path.exists(base):
+                try:
+                    target_dir = base if "temp logs" in base.lower() else os.path.join(base, folder_name)
+                    os.makedirs(target_dir, exist_ok=True)
+                    return target_dir
+                except Exception as e:
+                    self.logger.warning(f"Could not access log folder '{base}': {e}")
 
         # Fallback to local logs directory for macOS / Linux / CI environments
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -543,6 +597,20 @@ class LIMSMasterApp:
             final_path = running_path
 
         self.last_session_log_path = final_path
+
+        # Mirror session log to user-requested temp logs folder
+        for mirror_dir in [
+            r"C:\Users\labhub.Hzphw-foc4815\Documents\temp logs",
+            os.path.join(os.path.expanduser("~"), "Documents", "temp logs") if sys.platform.startswith("win") else None,
+        ]:
+            if mirror_dir and (os.path.exists(mirror_dir) or sys.platform.startswith("win")):
+                try:
+                    os.makedirs(mirror_dir, exist_ok=True)
+                    dest_file = os.path.join(mirror_dir, os.path.basename(final_path))
+                    if os.path.abspath(final_path) != os.path.abspath(dest_file):
+                        shutil.copy2(final_path, dest_file)
+                except Exception:
+                    pass
 
         # 6. Automated Run Report Generation (HTML & CSV Bundled in logs/)
         self._generate_run_reports(final_path, status, done_steps, total_steps, active_elapsed)
@@ -723,6 +791,23 @@ class LIMSMasterApp:
 
             self.last_run_report_path = html_path
             self.logger.info(f"📊 Run Reports generated: {os.path.basename(html_path)} & {os.path.basename(csv_path)}")
+
+            # Mirror run reports to user-requested temp logs folder
+            for mirror_dir in [
+                r"C:\Users\labhub.Hzphw-foc4815\Documents\temp logs",
+                os.path.join(os.path.expanduser("~"), "Documents", "temp logs") if sys.platform.startswith("win") else None,
+            ]:
+                if mirror_dir and (os.path.exists(mirror_dir) or sys.platform.startswith("win")):
+                    try:
+                        os.makedirs(mirror_dir, exist_ok=True)
+                        dest_html = os.path.join(mirror_dir, os.path.basename(html_path))
+                        dest_csv = os.path.join(mirror_dir, os.path.basename(csv_path))
+                        if os.path.abspath(html_path) != os.path.abspath(dest_html):
+                            shutil.copy2(html_path, dest_html)
+                        if os.path.abspath(csv_path) != os.path.abspath(dest_csv):
+                            shutil.copy2(csv_path, dest_csv)
+                    except Exception:
+                        pass
         except Exception as rep_err:
             self.logger.warning(f"Could not generate run report: {rep_err}")
 
@@ -1182,20 +1267,20 @@ class LIMSMasterApp:
 
     def setup_ui(self):
         con_f = ttk.LabelFrame(self.root, text="Diagnostic Output")
-        con_f.pack(fill=tk.X, padx=10, pady=10, side=tk.BOTTOM)
-        self.console_text = tk.Text(con_f, height=8, state='disabled', bg="white", fg="black", font=("Consolas", 10))
+        con_f.pack(fill=tk.X, padx=10, pady=(2, 6), side=tk.BOTTOM)
+        self.console_text = tk.Text(con_f, height=5, state='disabled', bg="white", fg="black", font=("Consolas", 9))
         self.console_text.pack(fill=tk.X)
 
         self.nb = ttk.Notebook(self.root)
-        self.nb.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+        self.nb.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
 
-        self.tab_jog = ttk.Frame(self.nb, padding=10)
-        self.tab_deck = ttk.Frame(self.nb, padding=10)
-        self.tab_direct = ttk.Frame(self.nb, padding=15)
-        self.tab_workflow = ttk.Frame(self.nb, padding=10)
-        self.tab_analysis = ttk.Frame(self.nb, padding=10)  # NEW
-        self.tab_ops = ttk.Frame(self.nb, padding=10)
-        self.tab_dilution = ttk.Frame(self.nb, padding=10)
+        self.tab_jog = ttk.Frame(self.nb, padding=8)
+        self.tab_deck = ttk.Frame(self.nb, padding=8)
+        self.tab_direct = ttk.Frame(self.nb, padding=10)
+        self.tab_workflow = ttk.Frame(self.nb, padding=6)
+        self.tab_analysis = ttk.Frame(self.nb, padding=8)  # NEW
+        self.tab_ops = ttk.Frame(self.nb, padding=8)
+        self.tab_dilution = ttk.Frame(self.nb, padding=8)
 
         self.nb.add(self.tab_jog, text="1. Jog & Hardware")
         self.nb.add(self.tab_deck, text="2. Deck Setup")
@@ -1614,9 +1699,9 @@ class LIMSMasterApp:
                 badge_bg = "#6f42c1"
             else:
                 is_multi = False
-                target_vol = 200.0
-                label = "1×200 µL (Single-Channel)"
-                badge_txt = "HEAD: 1×200 µL SINGLE"
+                target_vol = 250.0
+                label = "1×250 µL (Single-Channel)"
+                badge_txt = "HEAD: 1×250 µL SINGLE"
                 badge_bg = "#0d6efd"
         else:
             is_multi = bool(multichannel)
@@ -1639,13 +1724,13 @@ class LIMSMasterApp:
                     badge_txt = "HEAD: 8×1000 µL MULTI"
                     badge_bg = "#6f42c1"
                 else:
-                    label = "1×200 µL (Single-Channel)"
-                    badge_txt = "HEAD: 1×200 µL SINGLE"
+                    label = "1×250 µL (Single-Channel)"
+                    badge_txt = "HEAD: 1×250 µL SINGLE"
                     badge_bg = "#0d6efd"
             else:
-                target_vol = 1000.0 if is_multi else 200.0
-                label = "8-Channel Multi (8×1000 µL)" if is_multi else "1×200 µL (Single-Channel)"
-                badge_txt = "HEAD: 8×1000 µL MULTI" if is_multi else "HEAD: 1×200 µL SINGLE"
+                target_vol = 1000.0 if is_multi else 250.0
+                label = "8-Channel Multi (8×1000 µL)" if is_multi else "1×250 µL (Single-Channel)"
+                badge_txt = "HEAD: 8×1000 µL MULTI" if is_multi else "HEAD: 1×250 µL SINGLE"
                 badge_bg = "#6f42c1" if is_multi else "#0d6efd"
 
         self.head_mode_var.set(label)
@@ -1669,6 +1754,18 @@ class LIMSMasterApp:
             if matching_pid != getattr(self, 'active_profile_id', None):
                 self.active_profile_id = matching_pid
                 self.calibrated_heights = self.profile_manager.load_profile(matching_pid)
+                if "300" in matching_pid:
+                    if float(self.calibrated_heights.get("plate96_aspirate_z", 98.72)) in (78.4, 78.40, 97.52):
+                        self.calibrated_heights["plate96_aspirate_z"] = 98.72
+                    if float(self.calibrated_heights.get("plate96_dispense_z", 98.72)) in (68.43, 78.4, 78.40, 97.52):
+                        self.calibrated_heights["plate96_dispense_z"] = 98.72
+                    if float(self.calibrated_heights.get("tip_rack_pickup_limit_z", 92.0)) <= 88.0:
+                        self.calibrated_heights["tip_rack_pickup_limit_z"] = 92.0
+                    if float(self.calibrated_heights.get("plate96_dmso_dispense_z", 98.72)) in (75.0, 75.00, 68.43, 97.52):
+                        self.calibrated_heights["plate96_dmso_dispense_z"] = 98.72
+                    self.calibrated_heights.setdefault("plate96_dmso_dispense_z", 98.72)
+                if hasattr(self, 'apply_default_deck_for_profile'):
+                    self.apply_default_deck_for_profile(matching_pid)
                 if hasattr(self, 'update_window_title'):
                     self.update_window_title()
 
@@ -2206,14 +2303,22 @@ class LIMSMasterApp:
 
                 # --- VISUAL UI FIX: Render all labware wells matching physical kinematics ---
                 is_tip_rack_lw = (self._lw_kind(lab) == "tip_rack")
+                is_m2_10ul_draw = "10ul" in str(getattr(self, "active_profile_id", "")).lower()
                 consumed_tips_for_slot = self.session_tip_tracker.get(name, {}).get("consumed", set()) if is_tip_rack_lw else set()
                 for w in lab.wells.values():
-                    coords = self._calculate_xy(name, w.name)
-                    if coords:
-                        phys_wx, phys_wy = coords
+                    if name == "Slot_4" and is_m2_10ul_draw:
+                        # Visual deck well centers inside Slot_4 box (carriage pickup Y is separate)
+                        r_idx, c_idx = self._parse_well(w.name)
+                        ci = c_idx if (c_idx is not None and 0 <= c_idx < 12) else 0
+                        ri = r_idx if (r_idx is not None and 0 <= r_idx < 8) else 0
+                        phys_wx, phys_wy = 105.66 - (ci * 9.0), 52.64 + (ri * 9.0)
                     else:
-                        phys_wx = cx + ((lw_w / 2.0) - w.x_rel)
-                        phys_wy = cy - (lw_h / 2.0) + w.y_rel
+                        coords = self._calculate_xy(name, w.name)
+                        if coords:
+                            phys_wx, phys_wy = coords
+                        else:
+                            phys_wx = cx + ((lw_w / 2.0) - w.x_rel)
+                            phys_wy = cy - (lw_h / 2.0) + w.y_rel
 
                     wx, wy, r = self.get_v_x(phys_wx), phys_wy * self.scale, w.radius * self.scale
 
@@ -2380,31 +2485,89 @@ class LIMSMasterApp:
 
     def build_direct_ops_tab(self):
         ttk.Label(self.tab_direct, text="Immediate Machine Controls", font=("Arial", 16, "bold")).pack(anchor="w")
+
+        container = ttk.Frame(self.tab_direct)
+        container.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+        canvas = tk.Canvas(container, highlightthickness=0, bd=0)
+        sb = ttk.Scrollbar(container, orient=tk.VERTICAL, command=canvas.yview)
+        ops_frame = ttk.Frame(canvas)
+        win_id = canvas.create_window((0, 0), window=ops_frame, anchor="nw")
+
+        ops_frame.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(win_id, width=e.width))
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
         ops = [
             ("Home Head", "Resets pipette head to safety origin.", "HOME"),
             ("Find Tip", "Auto-searches a designated slot using NATIVE API.", "FIND_TIP"),
+            ("Return Tip to Well", "Returns/ejects mounted tip(s) to a specific slot & well using the labware from Deck Setup.", "RETURN_TIP"),
             ("Discard Tips", "Moves head to designated Waste slot and triggers ejection mechanism.", "DISCARD"),
             ("Check Liquid Level", "Detects liquid surface in selected slot/well and calculates remaining volume.", "CHECK_LIQUID"),
-            ("Check Alignment", "Compares visual mouse grid to hardware jog coordinates.", "CHECK")
+            ("Check Alignment", "Compares visual mouse grid to hardware jog coordinates.", "CHECK"),
+            ("Machine 2 Piston Step Test", "Runs 50/100/150/200-step water aspiration sweep (1-10 µL head) with pause at Z=0 to measure volume.", "M2_STEP_TEST"),
         ]
         for title, desc, code in ops:
-            f = ttk.LabelFrame(self.tab_direct, text=f" {title} ", padding=15)
-            f.pack(fill=tk.X, pady=8)
+            f = ttk.LabelFrame(ops_frame, text=f" {title} ", padding=10)
+            f.pack(fill=tk.X, pady=5)
             sub = ttk.Frame(f)
             sub.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             ttk.Label(sub, text=f"Action: {desc}").pack(anchor="w")
-            tk.Button(f, text=f"RUN {code}", bg="#007bff", fg="white", font=("Arial", 9, "bold"), width=12,
+            tk.Button(f, text=f"RUN {code}", bg="#007bff", fg="white", font=("Arial", 9, "bold"), width=16,
                       command=lambda c=code: self.run_direct_op(c)).pack(side=tk.RIGHT, padx=10)
 
     def build_workflow_tab(self):
-        pane_ctrl = ttk.Frame(self.tab_workflow, width=330)
-        pane_ctrl.pack(side=tk.LEFT, fill=tk.Y, padx=(10, 8), pady=4)
+        # Scrollable left control column so square/compact monitors never clip buttons
+        left_container = ttk.Frame(self.tab_workflow, width=345)
+        left_container.pack(side=tk.LEFT, fill=tk.Y, padx=(6, 6), pady=2)
+        left_container.pack_propagate(False)
+
+        ctrl_canvas = tk.Canvas(left_container, width=325, highlightthickness=0, bd=0)
+        ctrl_sb = ttk.Scrollbar(left_container, orient=tk.VERTICAL, command=ctrl_canvas.yview)
+        pane_ctrl = ttk.Frame(ctrl_canvas, width=325)
+
+        ctrl_window = ctrl_canvas.create_window((0, 0), window=pane_ctrl, anchor="nw")
+
+        def _on_ctrl_frame_configure(event=None):
+            ctrl_canvas.configure(scrollregion=ctrl_canvas.bbox("all"))
+
+        def _on_ctrl_canvas_configure(event):
+            ctrl_canvas.itemconfig(ctrl_window, width=event.width)
+
+        pane_ctrl.bind("<Configure>", _on_ctrl_frame_configure)
+        ctrl_canvas.bind("<Configure>", _on_ctrl_canvas_configure)
+        ctrl_canvas.configure(yscrollcommand=ctrl_sb.set)
+
+        ctrl_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        ctrl_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        def _on_ctrl_mousewheel(event):
+            try:
+                if event.num == 4 or event.delta > 0:
+                    ctrl_canvas.yview_scroll(-1, "units")
+                elif event.num == 5 or event.delta < 0:
+                    ctrl_canvas.yview_scroll(1, "units")
+            except Exception:
+                pass
+
+        ctrl_canvas.bind("<Enter>", lambda _: (
+            ctrl_canvas.bind_all("<MouseWheel>", _on_ctrl_mousewheel),
+            ctrl_canvas.bind_all("<Button-4>", _on_ctrl_mousewheel),
+            ctrl_canvas.bind_all("<Button-5>", _on_ctrl_mousewheel),
+        ))
+        ctrl_canvas.bind("<Leave>", lambda _: (
+            ctrl_canvas.unbind_all("<MouseWheel>"),
+            ctrl_canvas.unbind_all("<Button-4>"),
+            ctrl_canvas.unbind_all("<Button-5>"),
+        ))
+
         pane_list = ttk.Frame(self.tab_workflow)
-        pane_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 10), pady=4)
+        pane_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 6), pady=2)
 
         # 0. Active Physical Station & Cleanroom Bar
         station_bar = ttk.Frame(pane_ctrl)
-        station_bar.pack(fill=tk.X, pady=(4, 2))
+        station_bar.pack(fill=tk.X, pady=(2, 2))
         station_name = self.profile_manager.get_display_name(self.active_profile_id) if getattr(self, "profile_manager", None) else self.active_profile_id
         self.lbl_station_badge = tk.Label(
             station_bar,
@@ -2441,134 +2604,8 @@ class LIMSMasterApp:
         )
         self.btn_theme_toggle.pack(side=tk.RIGHT)
 
-        # 0b. Pipette Head & Initialization Safety Interlock Row
-        head_status_bar = ttk.Frame(pane_ctrl)
-        head_status_bar.pack(fill=tk.X, pady=(2, 4))
-        self.lbl_head_init_status = tk.Label(
-            head_status_bar,
-            text="⚠️ UNINITIALIZED" if not self.is_head_initialized else "● INITIALIZED",
-            bg="#dc3545" if not self.is_head_initialized else "#198754",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            padx=6,
-            pady=2,
-        )
-        self.lbl_head_init_status.pack(side=tk.LEFT)
-
-        self.btn_init_pipettor = tk.Button(
-            head_status_bar,
-            text="🔌 Initialize Pipettor",
-            bg="#fd7e14",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            command=self.action_initialize_pipettor,
-            padx=6,
-            pady=1,
-        )
-        self.btn_init_pipettor.pack(side=tk.LEFT, padx=(4, 0))
-
-        head_bar = ttk.Frame(pane_ctrl)
-        head_bar.pack(fill=tk.X, pady=(4, 4))
-        init_multi = self.lims.pipettor.multichannel
-        self.lbl_head_badge = tk.Label(
-            head_bar,
-            text="HEAD: 8-CH MULTI" if init_multi else "HEAD: SINGLE-CH",
-            bg="#6f42c1" if init_multi else "#0d6efd",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            padx=5,
-            pady=3,
-        )
-        self.lbl_head_badge.pack(side=tk.LEFT)
-        wf_head_cb = ttk.Combobox(
-            head_bar,
-            textvariable=self.head_mode_var,
-            values=[
-                "8-Channel Multi (8×1000 µL) [Media Change]",
-                "300 µL Single-Channel [Prepping DMSO-Drug]",
-                "8-Channel Multi (1-10 µL) [Drug Addition to EHM]",
-            ],
-            state="readonly",
-            width=26,
-        )
-        wf_head_cb.pack(side=tk.RIGHT, padx=(4, 0))
-        wf_head_cb.bind("<<ComboboxSelected>>", self._on_head_mode_combo)
-
-        ttk.Label(pane_ctrl, text="Protocol Builder", font=("Arial", 11, "bold")).pack(pady=(4, 5))
-        ttk.Label(pane_ctrl, text="Action Type:").pack(anchor="w")
-
-        self.wf_action = ttk.Combobox(pane_ctrl, state="readonly",
-                                      values=["Pick Up Tip", "Aspirate Media", "Dispense Media", "Discard Tip",
-                                              "Detect Liquid Level",
-                                              "System: Incubate (Wait)", "System: FOC48 Measurement", "System: Calcium Curve", "System: Data Analysis", "System: DB Upload"])
-        self.wf_action.current(0)
-        self.wf_action.pack(fill=tk.X, pady=(0, 5))
-
-        self.auto_tip_search_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(pane_ctrl, text="Auto-Search Tips (Skip empty wells)", variable=self.auto_tip_search_var).pack(
-            fill=tk.X, pady=(5, 2))
-
-        self.adaptive_tip_centering_var = tk.BooleanVar(value=False)
-
-        self.dynamic_z_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(pane_ctrl, text="Auto-Height Detection (Liquids ONLY)", variable=self.dynamic_z_var).pack(
-            fill=tk.X, pady=(0, 2))
-
-        self.lld_tracking_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(pane_ctrl, text="Sensor Liquid Level Detection (LLD)", variable=self.lld_tracking_var).pack(
-            fill=tk.X, pady=(0, 2))
-
-        ttk.Checkbutton(pane_ctrl, text="Pipette Currently Has Tip", variable=self.has_tip_var).pack(fill=tk.X,
-                                                                                                     pady=(0, 2))
-
-        self.manual_mode_var = tk.BooleanVar(value=False)
-        self.chk_manual_mode = ttk.Checkbutton(pane_ctrl, text="Enable Manual Coordinates",
-                                               variable=self.manual_mode_var, command=self._toggle_wf_inputs)
-        self.chk_manual_mode.pack(fill=tk.X, pady=(0, 6))
-
-        foc_frame = ttk.LabelFrame(pane_ctrl, text="🔬 FOC48 Experiment Selection", padding=6)
-        foc_frame.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(foc_frame, text="Target Experiment (Plate 1 = 17a, Plate 2 = 17b):", font=("Arial", 8, "bold")).pack(anchor="w")
-        foc_presets = [
-            "17b (Plate 2 - 1st in list)",
-            "17a (Plate 1 - 2nd in list)",
-            "Row 1 (1st Experiment)",
-            "Row 2 (2nd Experiment)",
-            "Row 3 (3rd Experiment)"
-        ]
-        try:
-            import foc_automation
-            for exp_dir in foc_automation.get_available_experiments():
-                if exp_dir not in foc_presets:
-                    foc_presets.append(exp_dir)
-        except Exception:
-            pass
-        self.foc_exp_var = tk.StringVar(value=foc_presets[0])
-        self.cbx_foc_exp = ttk.Combobox(foc_frame, textvariable=self.foc_exp_var, values=foc_presets, state="normal")
-        self.cbx_foc_exp.pack(fill=tk.X, pady=(2, 0))
-
-        self.input_frame = ttk.Frame(pane_ctrl)
-        self.input_frame.pack(fill=tk.X, expand=True)
-        self.lbl_1 = ttk.Label(self.input_frame, text="")
-        self.cbx_slot = ttk.Combobox(self.input_frame, state="readonly")
-        self.cbx_slot.bind("<<ComboboxSelected>>", self.update_safe_z_hint)
-        self.ent_x = ttk.Entry(self.input_frame)
-        self.lbl_2 = ttk.Label(self.input_frame, text="")
-        self.ent_well = ttk.Entry(self.input_frame)
-        self.ent_y = ttk.Entry(self.input_frame)
-        self.lbl_3 = ttk.Label(self.input_frame, text="")
-        self.ent_z = ttk.Entry(self.input_frame)
-        self.lbl_safe_z = ttk.Label(self.input_frame, text="", font=("Arial", 9, "italic"), foreground="#0d6efd", wraplength=200)
-        self.lbl_4 = ttk.Label(self.input_frame, text="")
-        self.ent_vol = ttk.Entry(self.input_frame)
-
-        ttk.Button(pane_ctrl, text="+ Add Step to Protocol", command=self.add_wf_step).pack(fill=tk.X, pady=10)
-        ttk.Button(pane_ctrl, text="Clear Protocol",
-                   command=lambda: [self.wf_box.delete(0, tk.END), self.workflow_sequence.clear(), self._update_estimated_timer_preview()]).pack(fill=tk.X)
-        ttk.Separator(pane_ctrl, orient="horizontal").pack(fill=tk.X, pady=8)
-
-        # Clean 2-Step Protocol & Pipettor Selector Frame
-        proto_frame = ttk.LabelFrame(pane_ctrl, text="⚡ Protocols & Workflows", padding=8)
+        # Clean 2-Step Protocol & Pipettor Selector Frame (Placed at TOP for square monitors)
+        proto_frame = ttk.LabelFrame(pane_ctrl, text="⚡ Protocols & Workflows", padding=6)
         proto_frame.pack(fill=tk.X, pady=(2, 6))
 
         # 1. Pipettor Selection
@@ -2584,7 +2621,7 @@ class LIMSMasterApp:
             ],
             state="readonly",
         )
-        self.proto_pipettor_cb.pack(fill=tk.X, pady=(0, 6))
+        self.proto_pipettor_cb.pack(fill=tk.X, pady=(0, 4))
         self.proto_pipettor_cb.bind("<<ComboboxSelected>>", self._on_proto_pipettor_selected)
 
         # 2. Protocol Selection
@@ -2595,7 +2632,7 @@ class LIMSMasterApp:
             textvariable=self.proto_workflow_var,
             state="readonly",
         )
-        self.proto_workflow_cb.pack(fill=tk.X, pady=(0, 6))
+        self.proto_workflow_cb.pack(fill=tk.X, pady=(0, 5))
 
         # Action Button to Load Protocol
         self.btn_load_proto = tk.Button(
@@ -2610,12 +2647,12 @@ class LIMSMasterApp:
             bd=2,
             command=self._execute_selected_protocol_load,
         )
-        self.btn_load_proto.pack(fill=tk.X, pady=(2, 8))
+        self.btn_load_proto.pack(fill=tk.X, pady=(2, 6))
 
         # Quick Tools & Homing Row
         ttk.Label(proto_frame, text="Quick Tools & Homing:", font=("Arial", 8, "bold"), foreground="#495057").pack(anchor="w", pady=(0, 2))
         tools_row = ttk.Frame(proto_frame)
-        tools_row.pack(fill=tk.X, pady=(0, 6))
+        tools_row.pack(fill=tk.X, pady=(0, 5))
 
         btn_home = tk.Button(
             tools_row,
@@ -2665,12 +2702,174 @@ class LIMSMasterApp:
         ttk.Button(file_row, text="💾 Save JSON", command=self.action_save_workflow_as).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2))
         ttk.Button(file_row, text="📥 Import .py", command=self.action_import_python_protocol).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 0))
 
+        ttk.Separator(pane_ctrl, orient="horizontal").pack(fill=tk.X, pady=4)
+
+        ttk.Label(pane_ctrl, text="Protocol Builder", font=("Arial", 10, "bold")).pack(pady=(2, 3))
+        ttk.Label(pane_ctrl, text="Action Type:").pack(anchor="w")
+
+        self.wf_action = ttk.Combobox(pane_ctrl, state="readonly",
+                                      values=["Pick Up Tip", "Aspirate Media", "Dispense Media", "Discard Tip",
+                                              "Detect Liquid Level",
+                                              "System: Incubate (Wait)", "System: FOC48 Measurement", "System: Calcium Curve", "System: Data Analysis", "System: DB Upload"])
+        self.wf_action.current(0)
+        self.wf_action.pack(fill=tk.X, pady=(0, 4))
+
+        self.auto_tip_search_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(pane_ctrl, text="Auto-Search Tips (Skip empty wells)", variable=self.auto_tip_search_var).pack(
+            fill=tk.X, pady=(2, 1))
+
+        self.adaptive_tip_centering_var = tk.BooleanVar(value=False)
+
+        self.dynamic_z_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(pane_ctrl, text="Auto-Height Detection (Liquids ONLY)", variable=self.dynamic_z_var).pack(
+            fill=tk.X, pady=(0, 1))
+
+        self.lld_tracking_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(pane_ctrl, text="Sensor Liquid Level Detection (LLD)", variable=self.lld_tracking_var).pack(
+            fill=tk.X, pady=(0, 1))
+
+        ttk.Checkbutton(pane_ctrl, text="Pipette Currently Has Tip", variable=self.has_tip_var).pack(fill=tk.X,
+                                                                                                     pady=(0, 1))
+
+        self.manual_mode_var = tk.BooleanVar(value=False)
+        self.chk_manual_mode = ttk.Checkbutton(pane_ctrl, text="Enable Manual Coordinates",
+                                               variable=self.manual_mode_var, command=self._toggle_wf_inputs)
+        self.chk_manual_mode.pack(fill=tk.X, pady=(0, 4))
+
+        foc_frame = ttk.LabelFrame(pane_ctrl, text="🔬 FOC48 Experiment Selection", padding=4)
+        foc_frame.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(foc_frame, text="Target Experiment (Plate 1 = 17a, Plate 2 = 17b):", font=("Arial", 8, "bold")).pack(anchor="w")
+        foc_presets = [
+            "17b (Plate 2 - 1st in list)",
+            "17a (Plate 1 - 2nd in list)",
+            "Row 1 (1st Experiment)",
+            "Row 2 (2nd Experiment)",
+            "Row 3 (3rd Experiment)"
+        ]
+        try:
+            import foc_automation
+            for exp_dir in foc_automation.get_available_experiments():
+                if exp_dir not in foc_presets:
+                    foc_presets.append(exp_dir)
+        except Exception:
+            pass
+        self.foc_exp_var = tk.StringVar(value=foc_presets[0])
+        self.cbx_foc_exp = ttk.Combobox(foc_frame, textvariable=self.foc_exp_var, values=foc_presets, state="normal")
+        self.cbx_foc_exp.pack(fill=tk.X, pady=(2, 0))
+
+        self.input_frame = ttk.Frame(pane_ctrl)
+        self.input_frame.pack(fill=tk.X, expand=True)
+        self.lbl_1 = ttk.Label(self.input_frame, text="")
+        self.cbx_slot = ttk.Combobox(self.input_frame, state="readonly")
+        self.cbx_slot.bind("<<ComboboxSelected>>", self.update_safe_z_hint)
+        self.ent_x = ttk.Entry(self.input_frame)
+        self.lbl_2 = ttk.Label(self.input_frame, text="")
+        self.ent_well = ttk.Entry(self.input_frame)
+        self.ent_y = ttk.Entry(self.input_frame)
+        self.lbl_3 = ttk.Label(self.input_frame, text="")
+        self.ent_z = ttk.Entry(self.input_frame)
+        self.lbl_safe_z = ttk.Label(self.input_frame, text="", font=("Arial", 9, "italic"), foreground="#0d6efd", wraplength=200)
+        self.lbl_4 = ttk.Label(self.input_frame, text="")
+        self.ent_vol = ttk.Entry(self.input_frame)
+
+        ttk.Button(pane_ctrl, text="+ Add Step to Protocol", command=self.add_wf_step).pack(fill=tk.X, pady=(6, 3))
+        ttk.Button(pane_ctrl, text="Clear Protocol",
+                   command=lambda: [self.wf_box.delete(0, tk.END), self.workflow_sequence.clear(), self._update_estimated_timer_preview()]).pack(fill=tk.X, pady=(0, 6))
+
         # Initialize protocol dropdown options based on initial pipettor selection
         self._update_protocol_dropdown()
 
+        # Pack bottom Run Dashboard & Edit toolbar FIRST so square monitors never clip them
+        run_frame = ttk.LabelFrame(pane_list, text="Opentrons-Style Run Dashboard", padding=6)
+        run_frame.pack(fill=tk.X, side=tk.BOTTOM, pady=(4, 2))
+        self.progress_var = tk.DoubleVar()
+        self.progress_bar = ttk.Progressbar(run_frame, variable=self.progress_var, maximum=100)
+        self.progress_bar.pack(fill=tk.X, pady=(0, 3))
+
+        self.lbl_timer = ttk.Label(run_frame, text="Time Remaining: --h --m --s", font=("Consolas", 10, "bold"),
+                                   foreground="blue")
+        self.lbl_timer.pack(pady=(0, 3))
+
+        self.lbl_deck_summary = tk.Label(
+            run_frame,
+            text="📋 Deck: No protocol loaded | Tips: None",
+            font=("Arial", 9, "bold"),
+            bg="#f8f9fa",
+            fg="#495057",
+            relief="groove",
+            padx=6,
+            pady=3,
+            anchor="w",
+            justify=tk.LEFT
+        )
+        self.lbl_deck_summary.pack(fill=tk.X, pady=(0, 4))
+
+        util_bar = ttk.Frame(run_frame)
+        util_bar.pack(fill=tk.X, pady=(0, 4))
+        self.lbl_tip_memory = ttk.Label(
+            util_bar,
+            text="Tip Memory (Slot_4): Next A1 (96/96 free)",
+            font=("Consolas", 9, "bold"),
+            foreground="#0d6efd",
+        )
+        self.lbl_tip_memory.pack(side=tk.LEFT, padx=(2, 6))
+        self.btn_view_report = ttk.Button(util_bar, text="📊 View Run Report", command=self.action_open_run_report)
+        self.btn_view_report.pack(side=tk.RIGHT, padx=2)
+        self.btn_view_logs = ttk.Button(util_bar, text="📁 View Session Logs", command=self.action_open_session_logs)
+        self.btn_view_logs.pack(side=tk.RIGHT, padx=2)
+        self.btn_reset_tips = ttk.Button(util_bar, text="🔄 Reset Tip Rack", command=lambda: self.reset_tip_rack_memory(None))
+        self.btn_reset_tips.pack(side=tk.RIGHT, padx=2)
+
+        z_home_bar = ttk.Frame(run_frame)
+        z_home_bar.pack(fill=tk.X, pady=(0, 4))
+        self.chk_mid_z_home = ttk.Checkbutton(
+            z_home_bar,
+            text="🔄 Mid-Protocol Z-Home (Compensate Downward Z-Drift) Every",
+            variable=self.mid_protocol_z_home_var,
+        )
+        self.chk_mid_z_home.pack(side=tk.LEFT, padx=(2, 4))
+        self.spn_mid_z_home_interval = ttk.Spinbox(
+            z_home_bar,
+            from_=1,
+            to=50,
+            width=3,
+            textvariable=self.mid_protocol_z_home_interval_var,
+        )
+        self.spn_mid_z_home_interval.pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(z_home_bar, text="Step(s)", font=("Arial", 9, "bold")).pack(side=tk.LEFT)
+
+        ctrl_frame = ttk.Frame(run_frame)
+        ctrl_frame.pack(fill=tk.X)
+        self.btn_play = tk.Button(ctrl_frame, text="▶ START PROTOCOL", bg="#28a745", fg="white",
+                                  font=("Arial", 10, "bold"), command=self.execute_protocol)
+        self.btn_play.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+        self.btn_pause = tk.Button(ctrl_frame, text="⏸ PAUSE", bg="#ffc107", font=("Arial", 10, "bold"),
+                                   state=tk.DISABLED, command=self.pause_resume_run)
+        self.btn_pause.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+        self.btn_stop = tk.Button(ctrl_frame, text="⏹ CANCEL", bg="#dc3545", fg="white", font=("Arial", 10, "bold"),
+                                  state=tk.DISABLED, command=self.stop_run)
+        self.btn_stop.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+        # Mid-Run & Offline Protocol Modification Toolbar
+        bar_edit = ttk.Frame(pane_list)
+        bar_edit.pack(side=tk.BOTTOM, fill=tk.X, pady=(2, 4))
+        self.btn_wf_insert = ttk.Button(bar_edit, text="➕ Insert", width=8, command=self.action_insert_step)
+        self.btn_wf_insert.pack(side=tk.LEFT, padx=1)
+        self.btn_wf_delete = ttk.Button(bar_edit, text="🗑️ Delete", width=8, command=self.action_delete_step)
+        self.btn_wf_delete.pack(side=tk.LEFT, padx=1)
+        self.btn_wf_edit = ttk.Button(bar_edit, text="✏️ Edit", width=7, command=self.edit_wf_step)
+        self.btn_wf_edit.pack(side=tk.LEFT, padx=1)
+        self.btn_wf_up = ttk.Button(bar_edit, text="⬆️ Up", width=6, command=self.action_move_step_up)
+        self.btn_wf_up.pack(side=tk.LEFT, padx=1)
+        self.btn_wf_down = ttk.Button(bar_edit, text="⬇️ Down", width=6, command=self.action_move_step_down)
+        self.btn_wf_down.pack(side=tk.LEFT, padx=1)
+        self.protocol_edit_buttons = [self.btn_wf_insert, self.btn_wf_delete, self.btn_wf_edit, self.btn_wf_up, self.btn_wf_down]
+
         # Protocol Viewer Frame with Dual Scrollbars (Vertical & Horizontal)
         box_frame = ttk.Frame(pane_list)
-        box_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 4))
+        box_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(0, 2))
         box_frame.grid_rowconfigure(0, weight=1)
         box_frame.grid_columnconfigure(0, weight=1)
 
@@ -2697,75 +2896,6 @@ class LIMSMasterApp:
         sb_x.config(command=self.wf_box.xview)
         sb_x.grid(row=1, column=0, sticky="ew")
         self.wf_box.bind("<Double-Button-1>", self.edit_wf_step)
-
-        # Mid-Run & Offline Protocol Modification Toolbar
-        bar_edit = ttk.Frame(pane_list)
-        bar_edit.pack(fill=tk.X, pady=(3, 6))
-        self.btn_wf_insert = ttk.Button(bar_edit, text="➕ Insert", width=8, command=self.action_insert_step)
-        self.btn_wf_insert.pack(side=tk.LEFT, padx=1)
-        self.btn_wf_delete = ttk.Button(bar_edit, text="🗑️ Delete", width=8, command=self.action_delete_step)
-        self.btn_wf_delete.pack(side=tk.LEFT, padx=1)
-        self.btn_wf_edit = ttk.Button(bar_edit, text="✏️ Edit", width=7, command=self.edit_wf_step)
-        self.btn_wf_edit.pack(side=tk.LEFT, padx=1)
-        self.btn_wf_up = ttk.Button(bar_edit, text="⬆️ Up", width=6, command=self.action_move_step_up)
-        self.btn_wf_up.pack(side=tk.LEFT, padx=1)
-        self.btn_wf_down = ttk.Button(bar_edit, text="⬇️ Down", width=6, command=self.action_move_step_down)
-        self.btn_wf_down.pack(side=tk.LEFT, padx=1)
-        self.protocol_edit_buttons = [self.btn_wf_insert, self.btn_wf_delete, self.btn_wf_edit, self.btn_wf_up, self.btn_wf_down]
-
-        run_frame = ttk.LabelFrame(pane_list, text="Opentrons-Style Run Dashboard", padding=10)
-        run_frame.pack(fill=tk.X, side=tk.BOTTOM, pady=10)
-        self.progress_var = tk.DoubleVar()
-        self.progress_bar = ttk.Progressbar(run_frame, variable=self.progress_var, maximum=100)
-        self.progress_bar.pack(fill=tk.X, pady=(0, 5))
-
-        self.lbl_timer = ttk.Label(run_frame, text="Time Remaining: --h --m --s", font=("Consolas", 11, "bold"),
-                                   foreground="blue")
-        self.lbl_timer.pack(pady=(0, 6))
-
-        self.lbl_deck_summary = tk.Label(
-            run_frame,
-            text="📋 Deck: No protocol loaded | Tips: None",
-            font=("Arial", 9, "bold"),
-            bg="#f8f9fa",
-            fg="#495057",
-            relief="groove",
-            padx=8,
-            pady=4,
-            anchor="w",
-            justify=tk.LEFT
-        )
-        self.lbl_deck_summary.pack(fill=tk.X, pady=(0, 6))
-
-        util_bar = ttk.Frame(run_frame)
-        util_bar.pack(fill=tk.X, pady=(0, 8))
-        self.lbl_tip_memory = ttk.Label(
-            util_bar,
-            text="Tip Memory (Slot_4): Next A1 (96/96 free)",
-            font=("Consolas", 9, "bold"),
-            foreground="#0d6efd",
-        )
-        self.lbl_tip_memory.pack(side=tk.LEFT, padx=(2, 6))
-        self.btn_view_report = ttk.Button(util_bar, text="📊 View Run Report", command=self.action_open_run_report)
-        self.btn_view_report.pack(side=tk.RIGHT, padx=2)
-        self.btn_view_logs = ttk.Button(util_bar, text="📁 View Session Logs", command=self.action_open_session_logs)
-        self.btn_view_logs.pack(side=tk.RIGHT, padx=2)
-        self.btn_reset_tips = ttk.Button(util_bar, text="🔄 Reset Tip Rack", command=lambda: self.reset_tip_rack_memory(None))
-        self.btn_reset_tips.pack(side=tk.RIGHT, padx=2)
-
-        ctrl_frame = ttk.Frame(run_frame)
-        ctrl_frame.pack(fill=tk.X)
-        self.btn_play = tk.Button(ctrl_frame, text="▶ START PROTOCOL", bg="#28a745", fg="white",
-                                  font=("Arial", 11, "bold"), command=self.execute_protocol)
-        self.btn_play.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-
-        self.btn_pause = tk.Button(ctrl_frame, text="⏸ PAUSE", bg="#ffc107", font=("Arial", 11, "bold"),
-                                   state=tk.DISABLED, command=self.pause_resume_run)
-        self.btn_pause.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
-
-        self.btn_stop = tk.Button(ctrl_frame, text="⏹ CANCEL", bg="#dc3545", fg="white", font=("Arial", 11, "bold"),
-                                  state=tk.DISABLED, command=self.stop_run)
-        self.btn_stop.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
 
         self.wf_action.bind("<<ComboboxSelected>>", self._toggle_wf_inputs)
         self._toggle_wf_inputs()
@@ -2816,7 +2946,7 @@ class LIMSMasterApp:
                 self.lbl_1.config(text="Target Deck Slot:")
                 self.lbl_1.pack(anchor="w")
                 self.cbx_slot.pack(fill=tk.X, pady=(0, 5))
-                self.lbl_2.config(text="Target Well (e.g., A1):")
+                self.lbl_2.config(text="Target Well (e.g., A1, Col 1, A1:H1):")
                 self.lbl_2.pack(anchor="w")
                 self.ent_well.pack(fill=tk.X, pady=(0, 5))
                 if action not in ["Pick Up Tip", "Discard Tip", "Detect Liquid Level"]:
@@ -2864,9 +2994,13 @@ class LIMSMasterApp:
         repo_root = os.path.dirname(script_dir)
         search_roots = [
             os.path.join(script_dir, "protocols"),
+            os.path.join(repo_root, "robolab_gui", "resources", "protocols"),
+            os.path.join(repo_root, "src", "robolab_gui", "resources", "protocols"),
             os.path.join(repo_root, "protocols"),
             os.path.join(os.getcwd(), "Biohit-Automated-Pipettor-GUI", "protocols"),
             os.path.join(os.getcwd(), "protocols"),
+            os.path.join(os.path.expanduser("~"), "protocols"),
+            r"C:\Users\labhub.Hzphw-foc4815\protocols",
         ]
         subfolders = [
             "",
@@ -3032,6 +3166,11 @@ class LIMSMasterApp:
             messagebox.showerror("File Not Found", "Could not locate Test_Liquid_Level_Detection.json")
 
     def _populate_workflow_from_sequence(self, loaded_sequence, protocol_name=""):
+        self.loaded_protocol_name = protocol_name
+        if "300" in protocol_name.lower() or any("300" in str(s.get("label", "")).lower() or "300" in str(s.get("labware", "")).lower() for s in (loaded_sequence or [])):
+            if getattr(self, "active_profile_id", "") != "machine_3_300ul":
+                self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
+            self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
         self.workflow_sequence.clear()
         self.wf_box.delete(0, tk.END)
         for step in loaded_sequence:
@@ -3268,22 +3407,22 @@ class LIMSMasterApp:
                                     if "R6" in step.get("label", ""):
                                         step["label"] = step["label"].replace("R6", "R7").replace("A6", "A7")
 
-            # 2. Update deck labware
+            # 2. Update deck labware while keeping all 6 slot squares visible on the deck canvas
             lw_dir = self.get_labware_dir()
             for s_num in range(1, 7):
                 s_name = f"Slot_{s_num}"
+                if s_name not in self.placed_slots:
+                    self.placed_slots.append(s_name)
+                if s_name in self.unplaced_slots:
+                    self.unplaced_slots.remove(s_name)
                 lw_file = deck_setup.get(s_name)
                 if lw_file and lw_file != "(Empty / Clearance)":
                     lp = os.path.join(lw_dir, lw_file)
                     if os.path.exists(lp):
                         self.lims.deck_labware[s_name] = Labware(lp)
                         self.lims.deck_labware[s_name].source_file = lw_file
-                    if s_name not in self.placed_slots:
-                        self.placed_slots.append(s_name)
                 else:
                     self.lims.deck_labware.pop(s_name, None)
-                    if s_name in self.placed_slots:
-                        self.placed_slots.remove(s_name)
             self.sync_deck_manager()
             if hasattr(self, 'draw_deck'):
                 self.draw_deck()
@@ -3318,12 +3457,26 @@ class LIMSMasterApp:
             }
         elif "1-10" in p_name or "8×10" in p_name or "10 µl" in p_name or ("10" in p_name and "1000" not in p_name):
             return {
+                "3x [8-Tip Both Plates] Drug Addition to EHM (7.5 µL) + Mix": lambda: self.action_load_10ul_3x_8tip_both_plates(7.5),
+                "3x [8-Tip Both Plates] Drug Addition to EHM (5.0 µL) + Mix": lambda: self.action_load_10ul_3x_8tip_both_plates(5.0),
+                "3x [8-Tip Both Plates] Drug Addition to EHM (1.5 µL) + Mix": lambda: self.action_load_10ul_3x_8tip_both_plates(1.5),
+                "3x [8-Tip Both Plates] Drug Addition to EHM (1.25 µL) + Mix": lambda: self.action_load_10ul_3x_8tip_both_plates(1.25),
+                "[5-Tip Parallel] Drug Addition to EHM (7.5 µL) + Mix (~8 mins)": lambda: self.action_load_10ul_parallel_drug_addition(7.5),
+                "[5-Tip Parallel] Drug Addition to EHM (5.0 µL) + Mix (~8 mins)": lambda: self.action_load_10ul_parallel_drug_addition(5.0),
+                "[5-Tip Parallel] Drug Addition to EHM (1.5 µL) + Mix (~8 mins)": lambda: self.action_load_10ul_parallel_drug_addition(1.5),
+                "[5-Tip Parallel] Drug Addition to EHM (1.25 µL) + Mix (~8 mins)": lambda: self.action_load_10ul_parallel_drug_addition(1.25),
                 "[Triplicate Assay] Drug Addition to EHM (7.5 µL) + Mix": lambda: self.action_load_10ul_triplicate_drug_addition(7.5),
                 "[Triplicate Assay] Drug Addition to EHM (5.0 µL) + Mix": lambda: self.action_load_10ul_triplicate_drug_addition(5.0),
+                "[Triplicate Assay] Drug Addition to EHM (1.5 µL) + Mix": lambda: self.action_load_10ul_triplicate_drug_addition(1.5),
+                "[Triplicate Assay] Drug Addition to EHM (1.25 µL) + Mix": lambda: self.action_load_10ul_triplicate_drug_addition(1.25),
             }
         elif "300" in p_name:
             return {
+                "Prepping DMSO-Drug Dilution (3x Plate - 200 µL Limit)": self.action_load_300ul_dmso_dilution_3x_plate,
+                "Prepping DMSO-Drug Dilution (1x Plate - 200 µL Limit)": self.action_load_300ul_dmso_dilution_1x_plate,
                 "Prepping DMSO-Drug Dilution (96-Well Plate)": self.action_load_300ul_dmso_dilution,
+                "Drug Addition to EHM Plates (7.5 µL) + Mix": lambda: self.action_load_300ul_drug_addition(7.5),
+                "Drug Addition to EHM Plates (5.0 µL) + Mix": lambda: self.action_load_300ul_drug_addition(5.0),
             }
         else:  # Fallback: 8-Channel Multi (8×1000 µL) [Media Change]
             return {
@@ -3385,15 +3538,59 @@ class LIMSMasterApp:
                 self.logger.error(f"[HOME ERROR] Failed to home head: {e}")
             messagebox.showerror("Homing Error", f"Error during head reset: {e}")
 
+    def _home_z_axis_only(self, reason: str = "", step_idx: int = None, total_steps: int = None) -> bool:
+        """
+        Physically homes ONLY the Z-axis against the top home switch (Z=0.00mm)
+        without touching X, Y, mounted tips, or the pipette plunger ('P').
+        Compensates for cumulative downward stepper drift (e.g., on the 300 µL head).
+        """
+        try:
+            ok = True
+            msg = "Z=0.00mm"
+            if hasattr(self, "lims") and hasattr(self.lims, "hw") and hasattr(self.lims.hw, "home_z_only"):
+                ok, msg = self.lims.hw.home_z_only(logger=getattr(self, "logger", None), reason=reason)
+            elif hasattr(self, "lims") and getattr(self.lims.pipettor, "hardware", None):
+                self.lims.pipettor.hardware.move_z(0)
+
+            self.current_pos["Z"] = 0.0
+            self.z_home_step_counter = getattr(self, "z_home_step_counter", 0) + 1
+
+            def _sync_z_ui():
+                if hasattr(self, "jog_vars") and "Z" in self.jog_vars:
+                    try:
+                        self.jog_vars["Z"].set(0.0)
+                    except Exception:
+                        pass
+
+            if threading.current_thread() is threading.main_thread():
+                _sync_z_ui()
+            else:
+                try:
+                    self.root.after(0, _sync_z_ui)
+                except Exception:
+                    pass
+
+            if hasattr(self, "logger"):
+                step_tag = f" (Step {step_idx}/{total_steps}: {reason})" if step_idx is not None else (f" ({reason})" if reason else "")
+                self.logger.info(
+                    f"[Z-HOME] Physical Z-axis re-homed at top sensor{step_tag} -> Z=0.00mm (Tip & plunger preserved)"
+                )
+            return ok
+        except Exception as e:
+            if hasattr(self, "logger"):
+                self.logger.warning(f"[Z-HOME] Failed to re-home Z-axis: {e}")
+            return False
+
     def quick_safe_z(self):
-        """Immediately moves Z-axis up to safety clearance (Z = 0.0 mm)."""
+        """Immediately moves Z-axis up to safety clearance (Z = 0.0 mm) and physically re-homes Z."""
         if getattr(self, 'is_running', False):
             messagebox.showwarning("Protocol Running", "Cannot move Z while a protocol is actively running.")
             return
         try:
             self._quick_move_z(0.0)
+            self._home_z_axis_only(reason="Quick Safe Z")
             if hasattr(self, 'logger'):
-                self.logger.info("[SAFE Z] Retracted Z-axis to clearance origin (Z=0.0 mm)")
+                self.logger.info("[SAFE Z] Retracted & physically re-homed Z-axis to clearance origin (Z=0.0 mm)")
         except Exception as e:
             if hasattr(self, 'logger'):
                 self.logger.error(f"[SAFE Z ERROR] Failed to retract Z: {e}")
@@ -3401,12 +3598,56 @@ class LIMSMasterApp:
     # -------------------------------------------------------------------------
     # 0. 8-CHANNEL 1-10 µL PROTOCOL LOADERS
     # -------------------------------------------------------------------------
+    def action_load_10ul_3x_8tip_both_plates(self, volume: float = 7.5):
+        self.switch_pipettor_head("8-Channel Multi (1-10 µL)", quiet=True)
+        vol_str = f"{volume:.1f}uL" if volume in (5.0, 7.5) else f"{volume:g}uL"
+        filename = f"Machine_2_EHM_8tip_Both_Plates_{vol_str}_REVIEW.json"
+        target_path = self.resolve_protocol_path(filename)
+        if not target_path:
+            messagebox.showerror("File Not Found", f"Could not locate {filename}")
+            return
+
+        deck_setup = {
+            "Slot_1": "(Empty / Clearance)",
+            "Slot_2": "waste_trough.json",
+            "Slot_3": "generic_96_well_plate.json",
+            "Slot_4": "tip_rack_1000ul.json",
+            "Slot_5": "myriamed_48_well.json",
+            "Slot_6": "myriamed_48_well.json",
+        }
+        slot_descs = {
+            "Slot_1": "Empty clearance zone",
+            "Slot_2": "Waste Trough (8-Tip Eject above Slot 2 Well A1 at clearance height)",
+            "Slot_3": "Prepped 3x 96-Well Drug Plate (Rows A-H across Cols 1..12)",
+            "Slot_4": "1-10 µL Tip Rack (Full 96 Tips: All 12 Columns x 8 Tips A-H)",
+            "Slot_5": "Plate 1 (Myriamed 48-Well EHM, Cols 1..6, 5x 8 µL Mix)",
+            "Slot_6": "Plate 2 (Myriamed 48-Well EHM, Cols 1..6, 5x 8 µL Mix)",
+        }
+        with open(target_path, "r") as f:
+            seq = json.load(f)
+
+        def do_load():
+            self._populate_workflow_from_sequence(seq, f"3x [8-Tip Both Plates] EHM Drug Addition ({volume:g} µL) + Mix")
+
+        self.show_protocol_deck_setup_modal(
+            protocol_name=f"3x [8-Tip Both Plates] Drug Addition to EHM ({volume:g} µL) + Mix",
+            pipettor_mode="8-Channel Multi (1-10 µL)",
+            is_multichannel=True,
+            deck_setup=deck_setup,
+            slot_descriptions=slot_descs,
+            sequence=seq,
+            on_confirm_callback=do_load
+        )
+
     def action_load_10ul_parallel_drug_addition(self, volume: float = 7.5):
         self.switch_pipettor_head("8-Channel Multi (1-10 µL)", quiet=True)
-        filename = f"ehm_8ch_10ul_parallel_drug_addition_{volume:g}uL.json"
+        vol_str = f"{volume:.1f}uL" if volume in (5.0, 7.5) else f"{volume:g}uL"
+        filename = f"ehm_1ch_10ul_drug_addition_to_ehm_{vol_str}.json"
         target_path = self.resolve_protocol_path(
             filename,
-            f"ehm_8ch_10ul_drug_addition_to_ehm_{volume:g}uL.json"
+            f"ehm_1ch_10ul_drug_addition_to_ehm_{volume:g}uL.json",
+            f"ehm_8ch_10ul_parallel_drug_addition_{vol_str}.json",
+            f"ehm_8ch_10ul_drug_addition_to_ehm_{vol_str}.json",
         )
         if not target_path:
             messagebox.showerror("File Not Found", f"Could not locate {filename}")
@@ -3446,10 +3687,12 @@ class LIMSMasterApp:
 
     def action_load_10ul_triplicate_drug_addition(self, volume: float = 7.5):
         self.switch_pipettor_head("8-Channel Multi (1-10 µL)", quiet=True)
-        filename = f"ehm_1ch_10ul_triplicate_drug_addition_{volume:g}uL.json"
+        vol_str = f"{volume:.1f}uL" if volume in (5.0, 7.5) else f"{volume:g}uL"
+        filename = f"ehm_1ch_10ul_triplicate_drug_addition_{vol_str}.json"
         target_path = self.resolve_protocol_path(
             filename,
-            f"ehm_1ch_10ul_drug_addition_to_ehm_{volume:g}uL.json"
+            f"ehm_1ch_10ul_triplicate_drug_addition_{volume:g}uL.json",
+            f"ehm_1ch_10ul_drug_addition_to_ehm_{vol_str}.json",
         )
         if not target_path:
             messagebox.showerror("File Not Found", f"Could not locate {filename}")
@@ -3676,11 +3919,16 @@ class LIMSMasterApp:
             on_confirm_callback=do_load
         )
 
-    def action_load_300ul_dmso_dilution(self):
-        filename = "ehm_1ch_300ul_dmso_drug_dilution.json"
+    def action_load_300ul_drug_addition(self, volume: float = 7.5):
+        if getattr(self, "active_profile_id", "") != "machine_3_300ul":
+            self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
+        self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+        vol_str = f"{volume:.1f}uL" if volume in (5.0, 7.5) else f"{volume:g}uL"
+        filename = f"ehm_1ch_300ul_drug_addition_{vol_str}.json"
         target_path = self.resolve_protocol_path(
             filename,
-            "1_Serial_Dilution_Plate.json"
+            f"drug_addition_only_2_ehm_plates_{vol_str}.json",
+            "drug_addition_only_2_ehm_plates.json",
         )
         if not target_path:
             messagebox.showerror("File Not Found", f"Could not locate {filename}")
@@ -3691,19 +3939,81 @@ class LIMSMasterApp:
             "Slot_2": "waste_trough.json",
             "Slot_3": "generic_96_well_plate.json",
             "Slot_4": "tip_rack_1000ul.json",
-            "Slot_5": "generic_96_well_plate.json",
-            "Slot_6": "reservoir_7_column.json",
+            "Slot_5": "myriamed_48_well.json",
+            "Slot_6": "myriamed_48_well.json",
         }
         slot_descs = {
-            "Slot_1": "Empty clearance zone (Parked / Safe Y axis clearance)",
-            "Slot_2": "Waste Trough (Liquid Waste & Tip Graveyard)",
-            "Slot_3": "96-Well Stock Drug Plate (Interactive Source Wells)",
-            "Slot_4": "300 µL Tip Rack",
-            "Slot_5": "96-Well Target Dilution Plate (Serial Mix)",
-            "Slot_6": "7-Col / 6-Col Reservoir or Rack (A1: Pure DMSO Buffer)",
+            "Slot_1": "Empty clearance zone (or 3-Well Reservoir parked safely)",
+            "Slot_2": "Waste Trough / Discard Rack (Liquid Waste & Tip Discard)",
+            "Slot_3": "Prepped 96-Well Drug Plate (Stock Drug Conditions, Z=98.72 mm)",
+            "Slot_4": "300 µL Tip Rack (Single-Channel Tips A1..D5, pickup Z=86.36 mm)",
+            "Slot_5": "Destination Plate 1 (Myriamed 48-Well EHM: Rows A-C Drug 1, D-F Drug 2, G-H Drug 3, Z=72.35 mm)",
+            "Slot_6": "Destination Plate 2 (Myriamed 48-Well EHM: Row A Drug 3, B-D Drug 4, E-G Drug 5, Row H Control, Z=72.35 mm)",
         }
         with open(target_path, "r") as f:
             seq = json.load(f)
+
+        def do_load():
+            self._populate_workflow_from_sequence(seq, f"[300 µL Single] Drug Addition ({volume:g} µL) to EHM Plates")
+
+        self.show_protocol_deck_setup_modal(
+            protocol_name=f"[300 µL Single] Drug Addition to EHM ({volume:g} µL) + Mix",
+            pipettor_mode="1×300 µL (Single-Channel)",
+            is_multichannel=False,
+            deck_setup=deck_setup,
+            slot_descriptions=slot_descs,
+            sequence=seq,
+            on_confirm_callback=do_load
+        )
+
+    def action_load_300ul_dmso_dilution(self):
+        if getattr(self, "active_profile_id", "") != "machine_3_300ul":
+            self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
+        self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+        filename = "ehm_1ch_300ul_dmso_drug_dilution.json"
+        target_path = self.resolve_protocol_path(
+            "1_Serial_Dilution_Plate.json",
+            filename
+        )
+        if not target_path:
+            messagebox.showerror("File Not Found", f"Could not locate {filename}")
+            return
+
+        with open(target_path, "r") as f:
+            seq = json.load(f)
+
+        uses_slot2 = any(s.get("slot") == "Slot_2" or s.get("action") == "Discard Tip" for s in seq)
+        slot1_lw = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None) or "reservoir_3_well.json"
+        if slot1_lw == "tube_rack_2x6_2ml.json":
+            slot1_lw = "reservoir_3_well.json"
+        slot2_lw = getattr(self.lims.deck_labware.get("Slot_2"), "source_file", None) or ("waste_trough.json" if uses_slot2 else "(Empty / Clearance)")
+
+        deck_setup = {
+            "Slot_1": slot1_lw,
+            "Slot_2": slot2_lw,
+            "Slot_3": "generic_96_well_plate.json",
+            "Slot_4": "tip_rack_1000ul.json",
+            "Slot_5": "generic_96_well_plate.json",
+            "Slot_6": "(Empty / Clearance)",
+        }
+        slot_descs = {
+            "Slot_1": "3-Well Reservoir (Well A1 at X=235.05, Y=5.27: Pure DMSO Buffer)",
+            "Slot_2": "Waste Trough (Liquid Waste & Tip Graveyard)" if slot2_lw != "(Empty / Clearance)" else "Empty clearance slot",
+            "Slot_3": "96-Well Stock Drug Plate (Interactive Source Wells, Z=98.72 mm)",
+            "Slot_4": "300 µL Tip Rack (A1 at X=105.63, Y=52.64)",
+            "Slot_5": "96-Well Target Dilution Plate (Serial Mix, Z=98.72 mm)",
+            "Slot_6": "Empty clearance slot",
+        }
+        for s in seq:
+            if s.get("slot") == "Slot_1" and s.get("labware") == "tube_rack_2x6_2ml.json":
+                s["labware"] = slot1_lw
+            if (
+                s.get("action") == "Aspirate Media"
+                and s.get("slot") == "Slot_1"
+                and s.get("well") == "A1"
+                and float(s.get("volume", 0.0)) >= 150.0
+            ):
+                s["no_air_cushion"] = True
 
         def on_deck_confirmed():
             self.prompt_drug_wells_and_load(
@@ -3714,6 +4024,132 @@ class LIMSMasterApp:
 
         self.show_protocol_deck_setup_modal(
             protocol_name="[300 µL Single] DMSO-Drug Serial Dilution",
+            pipettor_mode="1×300 µL (Single-Channel)",
+            is_multichannel=False,
+            deck_setup=deck_setup,
+            slot_descriptions=slot_descs,
+            sequence=seq,
+            on_confirm_callback=on_deck_confirmed
+        )
+
+    def action_load_300ul_dmso_dilution_3x_plate(self):
+        if getattr(self, "active_profile_id", "") != "machine_3_300ul":
+            self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
+        self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+        filename = "1_200ul_limit_Serial_Dilution_3x_Plate.json"
+        target_path = self.resolve_protocol_path(filename)
+        if not target_path:
+            messagebox.showerror("File Not Found", f"Could not locate {filename}")
+            return
+
+        with open(target_path, "r") as f:
+            seq = json.load(f)
+
+        uses_slot2 = any(s.get("slot") == "Slot_2" or s.get("action") == "Discard Tip" for s in seq)
+        slot1_lw = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None) or "reservoir_3_well.json"
+        if slot1_lw == "tube_rack_2x6_2ml.json":
+            slot1_lw = "reservoir_3_well.json"
+        slot2_lw = getattr(self.lims.deck_labware.get("Slot_2"), "source_file", None) or ("waste_trough.json" if uses_slot2 else "(Empty / Clearance)")
+
+        deck_setup = {
+            "Slot_1": slot1_lw,
+            "Slot_2": slot2_lw,
+            "Slot_3": "generic_96_well_plate.json",
+            "Slot_4": "tip_rack_1000ul.json",
+            "Slot_5": "generic_96_well_plate.json",
+            "Slot_6": "(Empty / Clearance)",
+        }
+        slot_descs = {
+            "Slot_1": "3-Well Reservoir (Well A1: Pure DMSO Buffer; Well A3: Waste)",
+            "Slot_2": "Waste Trough (Liquid Waste & Tip Graveyard)" if slot2_lw != "(Empty / Clearance)" else "Empty clearance slot",
+            "Slot_3": "96-Well Stock Drug Plate (Interactive Source Wells, Z=98.72 mm)",
+            "Slot_4": "300 µL Tip Rack (Single-Channel Tips A1..F1)",
+            "Slot_5": "96-Well Target Dilution Plate (3x Dilution Series, Z=98.72 mm)",
+            "Slot_6": "Empty clearance slot",
+        }
+        for s in seq:
+            if s.get("slot") == "Slot_1" and s.get("labware") == "tube_rack_2x6_2ml.json":
+                s["labware"] = slot1_lw
+            if (
+                s.get("action") == "Aspirate Media"
+                and s.get("slot") == "Slot_1"
+                and s.get("well") == "A1"
+                and float(s.get("volume", 0.0)) >= 150.0
+            ):
+                s["no_air_cushion"] = True
+
+        def on_deck_confirmed():
+            self.prompt_drug_wells_and_load(
+                seq,
+                protocol_name="[300 µL Single] DMSO-Drug Serial Dilution (3x Plate - 200 µL Limit)",
+                deck_setup=deck_setup,
+            )
+
+        self.show_protocol_deck_setup_modal(
+            protocol_name="[300 µL Single] DMSO-Drug Serial Dilution (3x Plate - 200 µL Limit)",
+            pipettor_mode="1×300 µL (Single-Channel)",
+            is_multichannel=False,
+            deck_setup=deck_setup,
+            slot_descriptions=slot_descs,
+            sequence=seq,
+            on_confirm_callback=on_deck_confirmed
+        )
+
+    def action_load_300ul_dmso_dilution_1x_plate(self):
+        if getattr(self, "active_profile_id", "") != "machine_3_300ul":
+            self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
+        self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+        filename = "1_200ul_limit_Serial_Dilution_Plate.json"
+        target_path = self.resolve_protocol_path(filename)
+        if not target_path:
+            messagebox.showerror("File Not Found", f"Could not locate {filename}")
+            return
+
+        with open(target_path, "r") as f:
+            seq = json.load(f)
+
+        uses_slot2 = any(s.get("slot") == "Slot_2" or s.get("action") == "Discard Tip" for s in seq)
+        slot1_lw = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None) or "reservoir_3_well.json"
+        if slot1_lw == "tube_rack_2x6_2ml.json":
+            slot1_lw = "reservoir_3_well.json"
+        slot2_lw = getattr(self.lims.deck_labware.get("Slot_2"), "source_file", None) or ("waste_trough.json" if uses_slot2 else "(Empty / Clearance)")
+
+        deck_setup = {
+            "Slot_1": slot1_lw,
+            "Slot_2": slot2_lw,
+            "Slot_3": "generic_96_well_plate.json",
+            "Slot_4": "tip_rack_1000ul.json",
+            "Slot_5": "generic_96_well_plate.json",
+            "Slot_6": "(Empty / Clearance)",
+        }
+        slot_descs = {
+            "Slot_1": "3-Well Reservoir (Well A1: Pure DMSO Buffer)",
+            "Slot_2": "Waste Trough (Liquid Waste & Tip Graveyard)" if slot2_lw != "(Empty / Clearance)" else "Empty clearance slot",
+            "Slot_3": "96-Well Stock Drug Plate (Interactive Source Wells, Z=98.72 mm)",
+            "Slot_4": "300 µL Tip Rack (Single-Channel Tips A1..E1)",
+            "Slot_5": "96-Well Target Dilution Plate (1x Dilution Series, Z=98.72 mm)",
+            "Slot_6": "Empty clearance slot",
+        }
+        for s in seq:
+            if s.get("slot") == "Slot_1" and s.get("labware") == "tube_rack_2x6_2ml.json":
+                s["labware"] = slot1_lw
+            if (
+                s.get("action") == "Aspirate Media"
+                and s.get("slot") == "Slot_1"
+                and s.get("well") == "A1"
+                and float(s.get("volume", 0.0)) >= 150.0
+            ):
+                s["no_air_cushion"] = True
+
+        def on_deck_confirmed():
+            self.prompt_drug_wells_and_load(
+                seq,
+                protocol_name="[300 µL Single] DMSO-Drug Serial Dilution (1x Plate - 200 µL Limit)",
+                deck_setup=deck_setup,
+            )
+
+        self.show_protocol_deck_setup_modal(
+            protocol_name="[300 µL Single] DMSO-Drug Serial Dilution (1x Plate - 200 µL Limit)",
             pipettor_mode="1×300 µL (Single-Channel)",
             is_multichannel=False,
             deck_setup=deck_setup,
@@ -3983,8 +4419,9 @@ class LIMSMasterApp:
             with open(target_path, 'r') as f:
                 loaded_sequence = json.load(f)
 
+            slot1_lw = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None) or "reservoir_3_well.json"
             deck_setup = {
-                "Slot_1": "tube_rack_2x6_2ml.json",
+                "Slot_1": slot1_lw,
                 "Slot_2": "waste_trough.json",
                 "Slot_3": "generic_96_well_plate.json",
                 "Slot_4": "tip_rack_1000ul.json",
@@ -4015,8 +4452,24 @@ class LIMSMasterApp:
         self.switch_pipettor_head(is_8ch, quiet=True)
 
         eff_deck = dict(deck_setup or {})
+        dmso_target_slot = "Slot_1"
         if dmso_labware:
-            eff_deck["Slot_6"] = dmso_labware
+            if dmso_labware in ("reservoir_7_column.json", "reservoir_6_column.json") or (eff_deck.get("Slot_1") == "(Empty / Clearance)" and "Slot_6" in eff_deck):
+                dmso_target_slot = "Slot_6"
+                eff_deck["Slot_6"] = dmso_labware
+            else:
+                dmso_target_slot = "Slot_1"
+                eff_deck["Slot_1"] = dmso_labware
+        elif eff_deck.get("Slot_1") and eff_deck.get("Slot_1") != "(Empty / Clearance)":
+            dmso_target_slot = "Slot_1"
+            dmso_labware = eff_deck.get("Slot_1")
+        elif eff_deck.get("Slot_6"):
+            dmso_target_slot = "Slot_6"
+            dmso_labware = eff_deck.get("Slot_6")
+        else:
+            dmso_target_slot = "Slot_1"
+            dmso_labware = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None) or "reservoir_3_well.json"
+            eff_deck["Slot_1"] = dmso_labware
 
         drug_steps_indices = [
             i for i, s in enumerate(loaded_sequence)
@@ -4026,42 +4479,50 @@ class LIMSMasterApp:
             if k < len(cleaned_wells):
                 loaded_sequence[step_idx]["well"] = cleaned_wells[k]
 
-        slot6_lw = eff_deck.get("Slot_6")
         route_waste_slot2 = (eff_deck.get("Slot_2") == "waste_trough.json")
         for s in loaded_sequence:
-            # Map DMSO aspiration steps to Slot 6
+            # Map DMSO aspiration steps to target DMSO slot (Slot_1 A1 at X=235.05, Y=5.27 by default)
             if (s.get("slot") in ("Slot_1", "Slot_6")) and ("dmso" in s.get("label", "").lower() or (s.get("slot") == "Slot_1" and "Aspirate" in s.get("action", ""))):
-                s["slot"] = "Slot_6"
-                if slot6_lw:
-                    s["labware"] = slot6_lw
-                if "reservoir" in str(slot6_lw).lower():
+                s["slot"] = dmso_target_slot
+                if dmso_labware:
+                    s["labware"] = dmso_labware
+                if "reservoir" in str(dmso_labware).lower() or dmso_target_slot == "Slot_1":
                     s["well"] = "A1"
-            elif slot6_lw and s.get("slot") == "Slot_6":
-                s["labware"] = slot6_lw
-                if "reservoir" in str(slot6_lw).lower() and s.get("well") not in ("A6", "A7", "R6", "R7"):
+            elif dmso_labware and s.get("slot") == dmso_target_slot:
+                s["labware"] = dmso_labware
+                if "reservoir" in str(dmso_labware).lower() and s.get("well") not in ("A6", "A7", "R6", "R7"):
                     s["well"] = "A1"
             if route_waste_slot2 and (s.get("action") == "Discard Tip" or s.get("slot") == "Slot_2"):
                 s["slot"] = "Slot_2"
                 s["well"] = "A1"
                 s["labware"] = "waste_trough.json"
+            if (
+                s.get("action") == "Aspirate Media"
+                and s.get("slot") == dmso_target_slot
+                and s.get("well") == "A1"
+                and float(s.get("volume", 0.0)) >= 150.0
+            ):
+                s["no_air_cushion"] = True
 
         self.workflow_sequence.clear()
         self.wf_box.delete(0, tk.END)
         lw_dir = self.get_labware_dir()
 
-        for s_name, lw_file in eff_deck.items():
+        for s_num in range(1, 7):
+            s_name = f"Slot_{s_num}"
+            if s_name not in self.placed_slots:
+                self.placed_slots.append(s_name)
+            if s_name in self.unplaced_slots:
+                self.unplaced_slots.remove(s_name)
+            lw_file = eff_deck.get(s_name)
             if lw_file and lw_file != "(Empty / Clearance)":
                 lp = os.path.join(lw_dir, lw_file)
                 if os.path.exists(lp):
                     self.lims.deck_labware[s_name] = Labware(lp)
                     self.lims.deck_labware[s_name].source_file = lw_file
-                if s_name not in self.placed_slots:
-                    self.placed_slots.append(s_name)
-            else:
+            elif s_name in eff_deck and eff_deck.get(s_name) == "(Empty / Clearance)":
                 if s_name in self.lims.deck_labware:
                     del self.lims.deck_labware[s_name]
-                if s_name in self.placed_slots:
-                    self.placed_slots.remove(s_name)
 
         self.sync_deck_manager()
         if hasattr(self, "draw_deck"):
@@ -4125,16 +4586,18 @@ class LIMSMasterApp:
             justify=tk.CENTER,
         ).pack(pady=(0, 8))
 
-        dmso_frame = ttk.LabelFrame(top, text="Slot 6 DMSO Source Labware", padding=8)
+        dmso_frame = ttk.LabelFrame(top, text="DMSO Source Labware (Slot 1 Well A1 / Slot 6)", padding=8)
         dmso_frame.pack(fill=tk.X, padx=22, pady=(0, 8))
         dmso_options = {
-            "7-Column Reservoir (reservoir_7_column.json)": "reservoir_7_column.json",
-            "6-Column Reservoir (reservoir_6_column.json)": "reservoir_6_column.json",
-            "3-Well Reservoir (reservoir_3_well.json)": "reservoir_3_well.json",
-            "12-Tube 2 mL Falcon Rack (tube_rack_2x6_2ml.json)": "tube_rack_2x6_2ml.json",
+            "Slot 1: 3-Well Reservoir A1 (reservoir_3_well.json)": "reservoir_3_well.json",
+            "Slot 1: 12-Tube 2 mL Falcon Rack (tube_rack_2x6_2ml.json)": "tube_rack_2x6_2ml.json",
+            "Slot 6: 7-Column Reservoir (reservoir_7_column.json)": "reservoir_7_column.json",
+            "Slot 6: 6-Column Reservoir (reservoir_6_column.json)": "reservoir_6_column.json",
         }
-        init_s6 = (deck_setup or {}).get("Slot_6", "reservoir_7_column.json")
-        init_disp = next((k for k, v in dmso_options.items() if v == init_s6), list(dmso_options.keys())[0])
+        init_dmso = (deck_setup or {}).get("Slot_1")
+        if not init_dmso or init_dmso == "(Empty / Clearance)":
+            init_dmso = (deck_setup or {}).get("Slot_6", "reservoir_3_well.json")
+        init_disp = next((k for k, v in dmso_options.items() if v == init_dmso), list(dmso_options.keys())[0])
         dmso_var = tk.StringVar(value=init_disp)
         cb_dmso = ttk.Combobox(dmso_frame, textvariable=dmso_var, values=list(dmso_options.keys()), state="readonly")
         cb_dmso.pack(fill=tk.X)
@@ -4165,7 +4628,7 @@ class LIMSMasterApp:
 
         def on_apply():
             chosen_wells = [v.get().strip().upper() for v in well_vars]
-            chosen_dmso_lw = dmso_options.get(dmso_var.get(), init_s6)
+            chosen_dmso_lw = dmso_options.get(dmso_var.get(), init_dmso)
             try:
                 self.apply_drug_well_mapping_and_load(
                     loaded_sequence,
@@ -4306,10 +4769,20 @@ class LIMSMasterApp:
             if save_to_disk:
                 self.profile_manager.set_active_profile_id(profile_id)
             self.calibrated_heights = self.profile_manager.load_profile(profile_id)
+            if "300" in profile_id:
+                if float(self.calibrated_heights.get("plate96_aspirate_z", 98.72)) in (78.4, 78.40, 97.52):
+                    self.calibrated_heights["plate96_aspirate_z"] = 98.72
+                if float(self.calibrated_heights.get("plate96_dispense_z", 98.72)) in (68.43, 78.4, 78.40, 97.52):
+                    self.calibrated_heights["plate96_dispense_z"] = 98.72
+                if float(self.calibrated_heights.get("tip_rack_pickup_limit_z", 92.0)) <= 88.0:
+                    self.calibrated_heights["tip_rack_pickup_limit_z"] = 92.0
+                if float(self.calibrated_heights.get("plate96_dmso_dispense_z", 98.72)) in (75.0, 75.00, 68.43, 97.52):
+                    self.calibrated_heights["plate96_dmso_dispense_z"] = 98.72
+                self.calibrated_heights.setdefault("plate96_dmso_dispense_z", 98.72)
 
         cfg = (PROFILE_CONFIGS or {}).get(profile_id, {})
         prof_multi = cfg.get("is_multichannel", True if ("8x" in profile_id or "10ul" in profile_id) else False)
-        prof_tip_vol = float(cfg.get("tip_volume", 10.0 if "10ul" in profile_id else (1000.0 if "1000" in profile_id else 200.0)))
+        prof_tip_vol = float(cfg.get("tip_volume", 10.0 if "10ul" in profile_id else (1000.0 if "1000" in profile_id else 250.0)))
 
         self.lims.pipettor.reconfigure(tip_volume=prof_tip_vol, multichannel=prof_multi)
         head_label = cfg.get("head_name", "8-Channel Multi (1-10 µL)" if "10ul" in profile_id else "8-Channel Multi (8×1000 µL)")
@@ -4317,10 +4790,12 @@ class LIMSMasterApp:
         if hasattr(self, "proto_pipettor_var"):
             self.proto_pipettor_var.set(head_label)
 
-        # Invalidate head initialization upon machine profile switch
-        self.is_head_initialized = False
-        self.initialized_head = None
+        # Synchronize head initialization state with hardware initialization state
+        hw_ready = bool(getattr(self.lims.hw, "is_initialized", False))
+        self.is_head_initialized = hw_ready
+        self.initialized_head = profile_id if hw_ready else None
 
+        self.apply_default_deck_for_profile(profile_id)
         self.update_window_title()
         self._update_protocol_dropdown()
         if hasattr(self, "draw_deck"):
@@ -4413,7 +4888,7 @@ class LIMSMasterApp:
             save_msg = "Remembered in .machine_id on this computer." if do_persist else "Active for this session only."
             messagebox.showinfo(
                 "Station Profile Activated",
-                f"Workstation assigned to:\n{disp}\n\n{save_msg}\n\nCalibrated heights loaded. Please click '🔌 Initialize Pipettor' before starting runs."
+                f"Workstation assigned to:\n{disp}\n\n{save_msg}\n\nCalibrated heights & default deck loaded."
             )
 
         btn_box = ttk.Frame(top)
@@ -4562,7 +5037,7 @@ class LIMSMasterApp:
             kind = self._lw_kind(lw)
             nom_z = 24.17
             if kind == "ehm48":
-                nom_z = float(self.calibrated_heights.get("ehm_aspirate_z", 78.40 if "10ul" in self.active_profile_id else 24.17))
+                nom_z = float(self.calibrated_heights.get("ehm_aspirate_z", 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 24.17))
             elif kind == "plate96":
                 nom_z = float(self.calibrated_heights.get("plate96_aspirate_z", 78.40))
             elif "reservoir" in str(kind) or kind == "reservoir_7":
@@ -4589,7 +5064,7 @@ class LIMSMasterApp:
             kind = self._lw_kind(lw)
             nom_z = 24.17
             if kind == "ehm48":
-                nom_z = float(self.calibrated_heights.get("ehm_aspirate_z", 78.40 if "10ul" in self.active_profile_id else 24.17))
+                nom_z = float(self.calibrated_heights.get("ehm_aspirate_z", 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 24.17))
             elif kind == "plate96":
                 nom_z = float(self.calibrated_heights.get("plate96_aspirate_z", 78.40))
             elif "reservoir" in str(kind) or kind == "reservoir_7":
@@ -4800,7 +5275,10 @@ class LIMSMasterApp:
         fields = [
             ("ehm_aspirate_z", "EHM Old Media Removal (Inside Well):", "24.17"),
             ("ehm_dispense_z", "EHM Fresh Media Addition (1cm Above Bottom):", "14.17"),
-            ("reservoir_aspirate_z", "Slot 6 Fresh Media Reservoir (Deep to Take Media):", "90.42"),
+            ("plate96_aspirate_z", "96-Well Plate Deep Aspirate / Mix Height:", "98.72"),
+            ("plate96_dispense_z", "96-Well Plate Standard Dispense Height:", "98.72"),
+            ("plate96_dmso_dispense_z", "96-Well DMSO Dispense Height (300µL Base / Mix Depth):", "98.72"),
+            ("reservoir_aspirate_z", "Reservoir Deep Aspirate Height (Slot 1 / Slot 6):", "90.42"),
             ("waste_dispense_z", "Slot 6 Waste Dispense (Up / 3cm Above Bottom):", "59.32"),
             ("tip_rack_discard_z", "Slot 4 Tip Rack Return / Discard Height:", "42.00"),
             ("tip_rack_collar_z", "Slot 4 Tip Collar / Rim (Photo Alignment):", "86.36"),
@@ -5112,6 +5590,111 @@ class LIMSMasterApp:
             command=_apply_and_load,
         ).pack(side=tk.RIGHT, padx=5)
 
+    def _is_multichannel_head_active(self) -> bool:
+        """Return True if the active pipettor/dropdown head is multi-channel."""
+        pip = getattr(getattr(self, "lims", None), "pipettor", None)
+        if pip is not None:
+            return bool(getattr(pip, "multichannel", False))
+        pip_sel = (self.proto_pipettor_var.get() if hasattr(self, "proto_pipettor_var") else "").lower()
+        return ("multi" in pip_sel) or ("8-channel" in pip_sel)
+
+    def _expand_target_well_input(
+        self,
+        raw_well: str,
+        slot_name: str,
+        action: str,
+        is_multichannel: bool,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Parse Target Well input into step specs, supporting whole columns (Col 1, Col 1-3) and ranges (A1:H1, A1:E1)."""
+        raw_str = (raw_well or "").strip()
+        if not raw_str or raw_str.upper() in ("AUTO", "DEFAULT", "NONE", "DISCARD", "WASTE"):
+            return [{"well": raw_str}]
+
+        labware_obj = getattr(getattr(self, "lims", None), "deck_labware", {}).get(slot_name)
+        n_rows = max(1, min(8, int(getattr(labware_obj, "rows", 8) or 8)))
+        n_cols = max(1, int(getattr(labware_obj, "columns", 12) or 12))
+        row_letters = "ABCDEFGH"[:n_rows]
+        specs: List[Dict[str, Any]] = []
+
+        def _append_col_slice(col: int, r_start: int = 0, r_end: Optional[int] = None) -> bool:
+            if col < 1 or col > n_cols:
+                messagebox.showwarning(
+                    "Invalid Column",
+                    f"Column {col} is out of range for {slot_name} (valid columns: 1..{n_cols}).",
+                )
+                return False
+            end_i = (n_rows - 1) if r_end is None else r_end
+            start_i, end_i = (min(r_start, end_i), max(r_start, end_i))
+            start_i = max(0, min(n_rows - 1, start_i))
+            end_i = max(0, min(n_rows - 1, end_i))
+            count = (end_i - start_i) + 1
+
+            if action == "Discard Tip":
+                specs.append({"well": f"{row_letters[start_i]}{col}"})
+                return True
+
+            if is_multichannel:
+                if count >= 2 and start_i == 0:
+                    specs.append({
+                        "well": f"A{col}",
+                        "mounted_channels": f"A-{row_letters[end_i]}",
+                        "eight_ch_symmetric": (count == n_rows and n_rows == 8),
+                    })
+                    return True
+                if count == 1:
+                    specs.append({"well": f"{row_letters[start_i]}{col}"})
+                    return True
+
+            for ri in range(start_i, end_i + 1):
+                specs.append({"well": f"{row_letters[ri]}{col}"})
+            return True
+
+        tokens = [t.strip() for t in raw_str.split(",") if t.strip()]
+        for tok in tokens:
+            tok_up = tok.upper()
+            m_col_range = re.match(r"^COL(?:UMN)?\s*(\d+)\s*[-:]\s*(?:COL(?:UMN)?\s*)?(\d+)$", tok_up)
+            if m_col_range:
+                c1, c2 = int(m_col_range.group(1)), int(m_col_range.group(2))
+                step_dir = 1 if c1 <= c2 else -1
+                for col in range(c1, c2 + step_dir, step_dir):
+                    if not _append_col_slice(col):
+                        return None
+                continue
+
+            m_col = re.match(r"^COL(?:UMN)?\s*(\d+)$", tok_up)
+            if m_col:
+                if not _append_col_slice(int(m_col.group(1))):
+                    return None
+                continue
+
+            m_range = re.match(r"^([A-H])(\d+)\s*[:\-]\s*([A-H])(\d+)$", tok_up)
+            if m_range:
+                r1, c1, r2, c2 = m_range.group(1), int(m_range.group(2)), m_range.group(3), int(m_range.group(4))
+                if r1 not in row_letters or r2 not in row_letters or c1 < 1 or c1 > n_cols or c2 < 1 or c2 > n_cols:
+                    messagebox.showwarning(
+                        "Invalid Well Range",
+                        f"Range '{tok}' exceeds {slot_name} bounds (rows A..{row_letters[-1]}, cols 1..{n_cols}).",
+                    )
+                    return None
+                i1, i2 = row_letters.index(r1), row_letters.index(r2)
+                if c1 == c2:
+                    if not _append_col_slice(c1, i1, i2):
+                        return None
+                elif i1 == i2:
+                    step_dir = 1 if c1 <= c2 else -1
+                    for col in range(c1, c2 + step_dir, step_dir):
+                        specs.append({"well": f"{r1}{col}"})
+                else:
+                    step_dir = 1 if c1 <= c2 else -1
+                    for col in range(c1, c2 + step_dir, step_dir):
+                        if not _append_col_slice(col, i1, i2):
+                            return None
+                continue
+
+            specs.append({"well": tok_up if re.match(r"^[A-H]\d+$", tok_up) else tok})
+
+        return specs
+
     def add_wf_step(self):
         action = self.wf_action.get()
         is_manual = self.manual_mode_var.get()
@@ -5135,6 +5718,8 @@ class LIMSMasterApp:
                 msg = f"[ANALYSIS] Execute Hill Equation Modeling"
             elif "DB Upload" in action:
                 msg = f"[DATABASE] Sync Results to ContractionDB"
+            self.wf_box.insert(tk.END, msg)
+            self.workflow_sequence.append(step_data)
         elif is_manual:
             x, y, z, vol = self.ent_x.get(), self.ent_y.get(), self.ent_z.get(), self.ent_vol.get()
             try:
@@ -5157,18 +5742,20 @@ class LIMSMasterApp:
                 ):
                     return
 
-            if action in ["Pick Up Tip", "Discard Tip"]:
-                msg = f"[{action.upper()} MANUAL] X:{step_data['x']} Y:{step_data['y']} Z:{step_data['z']}"
-            elif action == "Detect Liquid Level":
+            if action in ["Pick Up Tip", "Discard Tip", "Detect Liquid Level"]:
                 msg = f"[{action.upper()} MANUAL] X:{step_data['x']} Y:{step_data['y']} Z:{step_data['z']}"
             else:
                 msg = f"[{action.upper()} MANUAL] X:{step_data['x']} Y:{step_data['y']} Z:{step_data['z']} Vol:{step_data['volume']}\u03bcL"
+            self.wf_box.insert(tk.END, msg)
+            self.workflow_sequence.append(step_data)
         else:
-            slot, well, vol = self.cbx_slot.get(), self.ent_well.get(), self.ent_vol.get()
+            slot, raw_well, vol = self.cbx_slot.get(), self.ent_well.get(), self.ent_vol.get()
             extra_z_val = self.ent_z.get() if self.ent_z.winfo_ismapped() else "0.0"
 
-            if not slot: messagebox.showwarning("Incomplete Data", "Please select a target deck slot."); return
-            step_data["slot"], step_data["well"] = slot, well
+            if not slot:
+                messagebox.showwarning("Incomplete Data", "Please select a target deck slot.")
+                return
+            step_data["slot"] = slot
             try:
                 step_data["volume"] = float(vol) if vol else 0.0
             except ValueError:
@@ -5179,20 +5766,35 @@ class LIMSMasterApp:
             except ValueError:
                 step_data["extra_z"] = 0.0
 
-            # Y Travel Limit Guardrail (any slot / any labware): Row G on back slots (~209mm) is the last reachable row
-            if well:
-                _wx, _wy = self._calculate_xy(slot, well.strip().upper())
-                if _wy > 212.0:
-                    messagebox.showwarning(
-                        "⚠️ Physical Travel Limit Warning",
-                        f"Warning: Well '{well}' on {slot} is at Y ≈ {_wy:.1f}mm, which exceeds the physical travel limit of the pipette head (~212mm)."
-                    )
+            target_specs = self._expand_target_well_input(
+                raw_well, slot, action, self._is_multichannel_head_active()
+            )
+            if target_specs is None:
+                return
 
-            # Safe Z-Depth Guardrail Check
-            if action in ["Aspirate Media", "Dispense Media"]:
+            steps_to_add = []
+            for spec in target_specs:
+                st = dict(step_data)
+                st.update(spec)
+                steps_to_add.append(st)
+
+            # Y Travel Limit Guardrail (check first out-of-bounds target once for the batch)
+            for st in steps_to_add:
+                w = st.get("well", "")
+                if w:
+                    _wx, _wy = self._resolve_step_xy(st, slot, w.strip().upper())
+                    if _wy > 212.0:
+                        messagebox.showwarning(
+                            "⚠️ Physical Travel Limit Warning",
+                            f"Warning: Target '{w}' on {slot} resolves to Y ≈ {_wy:.1f}mm, which exceeds the physical travel limit of the pipette head (~212mm)."
+                        )
+                        break
+
+            # Safe Z-Depth Guardrail Check (once for the batch)
+            if action in ["Aspirate Media", "Dispense Media"] and steps_to_add:
                 labware_obj = self.lims.deck_labware.get(slot)
                 try:
-                    calc_z = self._calculate_z(action, labware_obj, well, "auto", 0.0, slot, step_data["extra_z"])
+                    calc_z = self._calculate_z(action, labware_obj, steps_to_add[0]["well"], "auto", 0.0, slot, step_data["extra_z"])
                 except ValueError as cal_err:
                     messagebox.showwarning("Labware Not Calibrated", f"{cal_err}\n\nThe step will be added, but the run will stop at it until calibrated.")
                     calc_z = 0.0
@@ -5207,18 +5809,12 @@ class LIMSMasterApp:
                     ):
                         return
 
-            if action in ["Pick Up Tip", "Discard Tip"]:
-                slot_str = slot or "Default Tip Rack"
-                well_str = f"Well {well}" if well and well.upper() not in ("AUTO", "DEFAULT", "NONE", "") else "Auto (Default Start Spot)"
-                msg = f"[{action.upper()}] from {slot_str}, {well_str}" if action == "Pick Up Tip" else f"[{action.upper()}] into {slot} (Waste Trough)"
-            elif action == "Detect Liquid Level":
-                msg = f"[{action.upper()}] at {slot}, Well {well}"
-            else:
-                z_msg = f" (Z+{step_data['extra_z']}mm)" if step_data.get('extra_z', 0.0) > 0 else ""
-                msg = f"[{action.upper()}] {step_data['volume']}\u03bcL at {slot}, Well {well}{z_msg}"
+            for st in steps_to_add:
+                self.wf_box.insert(tk.END, self._format_step_msg(st))
+                self.workflow_sequence.append(st)
 
-        self.wf_box.insert(tk.END, msg)
-        self.workflow_sequence.append(step_data)
+        if hasattr(self, '_update_estimated_timer_preview'):
+            self._update_estimated_timer_preview()
 
     def _format_step_msg(self, step_data):
         if step_data.get('label'):
@@ -5231,6 +5827,7 @@ class LIMSMasterApp:
         extra_z = step_data.get('extra_z', 0.0)
         mix_c = step_data.get('mix_cycles', 0)
         mix_v = step_data.get('mix_volume', 100.0)
+        ch_msg = f" [Ch {step_data.get('mounted_channels')}]" if step_data.get('mounted_channels') else ""
 
         if "FOC48" in action:
             return f"[MEASURE] FOC48_autoOrgan -> Experiment: '{well or 'Default'}'"
@@ -5243,13 +5840,13 @@ class LIMSMasterApp:
         elif action in ["Pick Up Tip", "Discard Tip"]:
             slot_str = slot or "Default Tip Rack"
             well_str = f"Well {well}" if well and well.upper() not in ("AUTO", "DEFAULT", "NONE", "") else "Auto (Default Start Spot)"
-            return f"[{action.upper()}] from {slot_str}, {well_str}" if action == "Pick Up Tip" else f"[{action.upper()}] into {slot} (Well {well})"
+            return f"[{action.upper()}] from {slot_str}, {well_str}{ch_msg}" if action == "Pick Up Tip" else f"[{action.upper()}] into {slot} (Well {well})"
         elif action == "Detect Liquid Level":
             return f"[{action.upper()}] at {slot}, Well {well}"
         else:
-            z_msg = f" (Z+{extra_z}mm)" if extra_z > 0 else ""
+            z_msg = f" (Z{float(extra_z):+}mm)" if abs(float(extra_z)) > 1e-9 else ""
             mix_msg = f" [Mix {mix_c}x {mix_v}uL]" if int(mix_c) > 0 and action == "Dispense Media" else ""
-            return f"[{action.upper()}] {vol}\u03bcL at {slot}, Well {well}{z_msg}{mix_msg}"
+            return f"[{action.upper()}] {vol}\u03bcL at {slot}, Well {well}{ch_msg}{z_msg}{mix_msg}"
 
     def _set_protocol_edit_buttons_state(self, state):
         for btn in getattr(self, 'protocol_edit_buttons', []):
@@ -5366,7 +5963,7 @@ class LIMSMasterApp:
         slot_cb.set(step_data.get('slot', 'Slot_1'))
         slot_cb.grid(row=1, column=1, sticky="ew", **pad)
 
-        ttk.Label(f, text="Well:").grid(row=2, column=0, sticky="w", **pad)
+        ttk.Label(f, text="Well / Col (e.g., A1, Col 1):").grid(row=2, column=0, sticky="w", **pad)
         well_ent = ttk.Entry(f)
         well_ent.insert(0, str(step_data.get('well', 'A1')))
         well_ent.grid(row=2, column=1, sticky="ew", **pad)
@@ -5393,33 +5990,74 @@ class LIMSMasterApp:
 
         def save():
             try:
-                new_data = dict(step_data)
-                new_data['action'] = act_cb.get()
-                new_data['slot'] = slot_cb.get()
-                new_data['well'] = well_ent.get().strip().upper()
-                new_data['volume'] = float(vol_ent.get())
-                new_data['extra_z'] = float(z_ent.get())
-                new_data['mix_cycles'] = int(mix_c_ent.get())
-                new_data['mix_volume'] = float(mix_v_ent.get())
+                base_data = dict(step_data)
+                orig_well_str = str(step_data.get('well', '')).strip().upper()
+                new_well_str = well_ent.get().strip().upper()
+                new_action = act_cb.get()
+                new_slot = slot_cb.get()
+                new_vol = float(vol_ent.get())
+                new_extra_z = float(z_ent.get())
+                new_mix_c = int(mix_c_ent.get())
+                new_mix_v = float(mix_v_ent.get())
 
-                msg = self._format_step_msg(new_data)
+                fields_changed = (
+                    (not is_edit)
+                    or new_action != str(step_data.get('action', ''))
+                    or new_slot != str(step_data.get('slot', ''))
+                    or new_well_str != orig_well_str
+                    or abs(new_vol - float(step_data.get('volume', 0.0))) > 1e-9
+                    or abs(new_extra_z - float(step_data.get('extra_z', 0.0))) > 1e-9
+                    or new_mix_c != int(step_data.get('mix_cycles', 0))
+                    or abs(new_mix_v - float(step_data.get('mix_volume', 100.0))) > 1e-9
+                )
+
+                if is_edit and new_well_str != orig_well_str:
+                    base_data.pop('mounted_channels', None)
+                    base_data.pop('eight_ch_symmetric', None)
+                base_data['action'] = new_action
+                base_data['slot'] = new_slot
+                base_data['volume'] = new_vol
+                base_data['extra_z'] = new_extra_z
+                base_data['mix_cycles'] = new_mix_c
+                base_data['mix_volume'] = new_mix_v
+
+                target_specs = self._expand_target_well_input(
+                    well_ent.get(), base_data['slot'], base_data['action'], self._is_multichannel_head_active()
+                )
+                if target_specs is None:
+                    return
+
+                if fields_changed or len(target_specs) > 1:
+                    base_data.pop('label', None)
+
+                expanded = []
+                for spec in target_specs:
+                    st = dict(base_data)
+                    st.update(spec)
+                    expanded.append(st)
+
                 if is_edit:
-                    self.workflow_sequence[edit_idx] = new_data
+                    self.workflow_sequence[edit_idx:edit_idx + 1] = expanded
                     self.wf_box.delete(edit_idx)
-                    self.wf_box.insert(edit_idx, msg)
+                    for offset, st in enumerate(expanded):
+                        self.wf_box.insert(edit_idx + offset, self._format_step_msg(st))
                     self.wf_box.selection_set(edit_idx)
-                    self.logger.info(f"Edited Step {edit_idx + 1}: {msg}")
+                    if self.is_running and hasattr(self, 'current_step_idx') and edit_idx < self.current_step_idx:
+                        self.current_step_idx += max(0, len(expanded) - 1)
+                    self.logger.info(f"Edited Step {edit_idx + 1} ({len(expanded)} step(s)).")
                 else:
-                    self.workflow_sequence.insert(insert_idx, new_data)
-                    self.wf_box.insert(insert_idx, msg)
+                    for offset, st in enumerate(expanded):
+                        self.workflow_sequence.insert(insert_idx + offset, st)
+                        self.wf_box.insert(insert_idx + offset, self._format_step_msg(st))
                     self.wf_box.selection_set(insert_idx)
-                    if self.is_running and hasattr(self, 'current_step_idx'):
-                        if insert_idx <= self.current_step_idx:
-                            self.current_step_idx += 1
-                    self.logger.info(f"Inserted Step at {insert_idx + 1}: {msg}")
+                    if self.is_running and hasattr(self, 'current_step_idx') and insert_idx <= self.current_step_idx:
+                        self.current_step_idx += len(expanded)
+                    self.logger.info(f"Inserted {len(expanded)} step(s) at {insert_idx + 1}.")
 
                 if self.is_running:
                     self.estimated_total_time = self.estimate_workflow_time(self.workflow_sequence)
+                if hasattr(self, '_update_estimated_timer_preview'):
+                    self._update_estimated_timer_preview()
 
                 dlg.destroy()
             except ValueError as ve:
@@ -5565,7 +6203,11 @@ class LIMSMasterApp:
             elif action == "Discard Tip":
                 step_t = travel_time + 3.2
             elif action == "Aspirate Media":
-                has_air = (0.0 < vol <= 50.0) and not s.get('no_air_cushion', False)
+                has_air = (
+                    (0.0 < vol <= 50.0)
+                    and not s.get('no_air_cushion', False)
+                    and not self._is_machine_2_10ul_active()
+                )
                 air_time = 1.2 if has_air else 0.0
                 draw_time = max(0.8, vol * 0.005)
 
@@ -5905,18 +6547,18 @@ class LIMSMasterApp:
 
     # Machine XY of "well A1" for each slot (physically jog-calibrated where noted)
     SLOT_A1_ORIGINS = {
-        "Slot_1": (238.2, 13.0),   # calibrated (front right, height-block slot)
+        "Slot_1": (235.05, 5.27),  # calibrated (front right, 3-well reservoir A1: X=235.05, Y=5.27)
         "Slot_2": (95.5, 13.0),    # calibrated (front left, 3-well reservoir/waste trough A1)
         "Slot_3": (243.81, 52.64), # calibrated (Machine 2 1-10µL: A1 X=243.81, A1 Y=52.64, 8-ch center Y=84.14)
-        "Slot_4": (105.66, 52.64), # calibrated (Machine 2 1-10µL: A1 X=105.66, A1 Y=52.64, 8-ch center Y=84.14)
-        "Slot_5": (243.24, 146.81), # calibrated (Machine 2: 8-ch center Y=178.31 -> A1 Y=146.81)
+        "Slot_4": (105.63, 52.64), # calibrated (Slot 4 Tip Rack: A1 X=105.63, A1 Y=52.64, 8-ch center Y=84.14)
+        "Slot_5": (242.98, 147.64), # calibrated (96-well plate A1 center: X=242.98, Y=147.64)
         "Slot_6": (105.60, 146.81), # calibrated (Machine 2: 8-ch center Y=178.31 -> A1 Y=146.81)
     }
 
     # Calibrated per-slot column tables for 96-format labware (override pitch math)
     SLOT_96_COL_OVERRIDES = {
-        "Slot_4": [round(105.66 - (c * 9.0), 2) for c in range(12)],
-        "Slot_5": [round(243.24 - (c * 9.0), 2) for c in range(12)],
+        "Slot_4": [round(105.63 - (c * 9.0), 2) for c in range(12)],
+        "Slot_5": [round(242.98 - (c * 9.0), 2) for c in range(12)],
     }
 
     # Calibrated per-slot Z for 96-well microplates: (deep / aspirate / mix, brim / dispense)
@@ -5966,26 +6608,46 @@ class LIMSMasterApp:
         return slot_name in ("Slot_1", "Slot_2")
 
     def _slot_a1_origin(self, slot_name):
+        is_300ul = (
+            ("300" in getattr(self, "active_profile_id", ""))
+            or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
+            or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
+            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
+            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
+            or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 0) == 300.0)
+        )
+        if is_300ul:
+            origins_300 = {
+                "Slot_1": (235.05, 5.27),
+                "Slot_2": (95.50, 13.0),
+                "Slot_3": (243.81, 52.64),
+                "Slot_4": (105.63, 52.64),
+                "Slot_5": (242.98, 147.64),
+                "Slot_6": (105.60, 146.81),
+            }
+            if slot_name in origins_300:
+                return origins_300[slot_name]
+
         is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
         if is_10ul:
             if slot_name == "Slot_4":
-                return 105.66, 52.64
+                return 105.63, 52.64
             if slot_name == "Slot_3":
                 return 243.81, 52.64
             if slot_name == "Slot_5":
-                return 243.24, 146.81
+                return 242.98, 147.64
             if slot_name == "Slot_6":
                 return 105.60, 146.81
             if slot_name == "Slot_1":
-                return 238.20, 13.0
+                return 235.05, 5.27
             if slot_name == "Slot_2":
                 return 95.50, 13.0
         m1_origins = {
-            "Slot_1": (238.2, 13.0),
+            "Slot_1": (235.05, 5.27),
             "Slot_2": (95.5, 13.0),
             "Slot_3": (243.81, 53.02),
             "Slot_4": (105.60, 53.02),
-            "Slot_5": (243.24, 147.19),
+            "Slot_5": (242.98, 147.64),
             "Slot_6": (105.60, 147.19),
         }
         if slot_name in m1_origins:
@@ -6019,23 +6681,101 @@ class LIMSMasterApp:
             return None, None
         return r_idx, c_idx
 
+    @staticmethod
+    def _m2_slot4_tip_base_xy(tip_count: int) -> Tuple[float, float]:
+        """Return Slot 4 Col 1 base (X, Y) for Machine 2 (1-10 uL) for 1..8 tips."""
+        n = max(1, min(8, int(tip_count)))
+        if n <= 5:
+            t = (n - 1) / 4.0
+            bx = 105.66
+            by = round(21.53 + t * (56.83 - 21.53) + 1e-9, 2)
+        else:
+            t = (n - 5) / 3.0
+            bx = round(105.66 + t * (105.47 - 105.66), 2)
+            by = round(56.83 + t * (84.99 - 56.83), 2)
+        return bx, by
+
+    @staticmethod
+    def _parse_mounted_tip_count(raw_mounted: str) -> Optional[int]:
+        """Parse mounted_channels string (e.g. 'A', 'A-E', '5', '1-5', '5CH') into 1..8."""
+        s = str(raw_mounted or "").strip().upper()
+        if not s:
+            return None
+        if len(s) == 1 and s in "ABCDEFGH":
+            return 1
+        if "-" in s:
+            parts = [p.strip() for p in s.split("-", 1)]
+            if len(parts) == 2:
+                if len(parts[0]) == 1 and len(parts[1]) == 1 and parts[0] in "ABCDEFGH" and parts[1] in "ABCDEFGH":
+                    return max(1, min(8, ord(parts[1]) - ord(parts[0]) + 1))
+                if parts[0].isdigit() and parts[1].isdigit():
+                    return max(1, min(8, int(parts[1]) - int(parts[0]) + 1))
+        if "," in s:
+            items = [p.strip() for p in s.split(",") if p.strip()]
+            if items:
+                return max(1, min(8, len(items)))
+        digits = "".join(ch for ch in s if ch.isdigit())
+        if digits and (s == digits or s.startswith("CH") or "CH" in s or "TIP" in s):
+            return max(1, min(8, int(digits)))
+        return None
+
     def _calculate_xy(self, slot_name, well_id):
+        is_300ul = (
+            ("300" in getattr(self, "active_profile_id", ""))
+            or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
+            or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
+            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
+            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
+            or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 0) == 300.0)
+        )
+        is_10ul = not is_300ul and (
+            ("10ul" in getattr(self, "active_profile_id", ""))
+            or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0 and getattr(self.lims.pipettor, "multichannel", False))
+        )
+
+        # Direct Machine 3 (300 µL Single-Channel) Kinematics:
+        # Slot 4 Tip Rack: A1 strictly at X=105.63, Y=52.64
+        # Slot 5 96-Well Plate: A1 strictly at X=242.98, Y=147.64
+        # Slot 3 96-Well Plate: A1 strictly at X=243.81, Y=52.64
+        if is_300ul:
+            r_idx, c_idx = self._parse_well(well_id)
+            ci = c_idx if (c_idx is not None and 0 <= c_idx < 12) else 0
+            ri = r_idx if (r_idx is not None and 0 <= r_idx < 8) else 0
+            if slot_name == "Slot_4":
+                return round(105.63 - (ci * 9.0), 2), round(52.64 + (ri * 9.0), 2)
+            if slot_name == "Slot_5":
+                return round(242.98 - (ci * 9.0), 2), round(147.64 + (ri * 9.0), 2)
+            if slot_name == "Slot_3":
+                return round(243.81 - (ci * 9.0), 2), round(52.64 + (ri * 9.0), 2)
+            if slot_name == "Slot_1":
+                return round(235.05 - (ci * 42.6), 2), 5.27
+            if slot_name == "Slot_2":
+                col_x = [95.5, 57.0, 12.0]
+                return col_x[ci if ci < 3 else 2], 13.0
+            if slot_name == "Slot_6":
+                col_x_s6 = [108.81, 93.81, 75.06, 56.31, 37.56, 18.81, 5.91]
+                return col_x_s6[ci if ci < len(col_x_s6) else 0], 183.64
+
         # Immediate Machine 2 (1-10 µL ONLY) Slot 3 & Slot 4 override (prevents any hidden fallback or deck model bypass)
-        is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
         if slot_name in ("Slot_3", "Slot_4") and is_10ul:
             r_idx, c_idx = self._parse_well(well_id)
             ci = c_idx if (c_idx is not None and 0 <= c_idx < 12) else 0
             ri = r_idx if (r_idx is not None and 0 <= r_idx < 8) else 0
-            base_x = 105.66 if slot_name == "Slot_4" else 243.81
-            learned_dx, learned_dy = getattr(self, 'tip_rack_learned_offset', (0.0, 0.0)) if slot_name == "Slot_4" else (0.0, 0.0)
-            return round(base_x - (ci * 9.0) + learned_dx, 2), round(52.64 + (ri * 9.0) + learned_dy, 2)
+            if slot_name == "Slot_4":
+                base_x, base_y = self._m2_slot4_tip_base_xy(1 + ri)
+                learned_dx, learned_dy = getattr(self, 'tip_rack_learned_offset', (0.0, 0.0))
+                return round(base_x - (ci * 9.0) + learned_dx, 2), round(base_y + learned_dy, 2)
+            base_x = 243.81
+            base_y = 52.64
+            return round(base_x - (ci * 9.0), 2), round(base_y + (ri * 9.0), 2)
 
-        if slot_name in ("Slot_5", "Slot_6") and is_10ul and (getattr(self, "_lw_kind", lambda x: "")(self.lims.deck_labware.get(slot_name)) == "plate96" or "triplicate" in str(getattr(self, "current_protocol_file", "")).lower() or "triplicate" in str(getattr(self, "loaded_protocol_name", "")).lower()):
+        if slot_name in ("Slot_5", "Slot_6") and is_10ul and getattr(self, "_lw_kind", lambda x: "")(self.lims.deck_labware.get(slot_name)) == "plate96":
             r_idx, c_idx = self._parse_well(well_id)
             ci = c_idx if (c_idx is not None and 0 <= c_idx < 12) else 0
             ri = r_idx if (r_idx is not None and 0 <= r_idx < 8) else 0
-            base_x = 243.24 if slot_name == "Slot_5" else 105.60
-            return round(base_x - (ci * 9.0), 2), round(146.81 + (ri * 9.0), 2)
+            base_x = 242.98 if slot_name == "Slot_5" else 105.60
+            base_y = 147.64 if slot_name == "Slot_5" else 146.81
+            return round(base_x - (ci * 9.0), 2), round(base_y + (ri * 9.0), 2)
 
         # 0. Object-Oriented DeckManager Kinematics
         if hasattr(self, 'deck_manager') and slot_name in self.deck_manager.slots:
@@ -6079,14 +6819,15 @@ class LIMSMasterApp:
             if r_idx is not None and 0 <= r_idx < 8 and 0 <= c_idx < 12:
                 if kind == "tip_rack":
                     # Tip rack A1 physically calibrated:
-                    # Machine 2 (1-10 µL ONLY): physically seated reference at X=105.66, Y=52.64 (8-ch center Y=84.14)
+                    # Machine 2 (1-10 µL) & Machine 3 (300 µL): A1 at X=105.63, Y=52.64
                     # Machine 1 (8x1000 µL): standard A1 at X=105.60, Y=53.02 (8-ch center Y=84.52)
                     learned_dx, learned_dy = getattr(self, 'tip_rack_learned_offset', (0.0, 0.0))
                     is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
+                    is_m1_8x1000 = ("1000" in getattr(self, "active_profile_id", "")) or ("machine_1" in getattr(self, "active_profile_id", ""))
                     if slot_name == "Slot_4":
-                        if is_10ul:
-                            return (105.66 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
-                        return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
+                        if is_m1_8x1000 and not is_10ul:
+                            return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
+                        return (105.63 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     if is_10ul:
                         return (ox - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     return (ox - (c_idx * 9.0)) + learned_dx, (oy + (r_idx * 9.0)) + learned_dy
@@ -6103,7 +6844,7 @@ class LIMSMasterApp:
                 return ox + col_dx[c_idx] + 1.0, oy + row_dy[r_idx] - 2.0
             return cx, cy
 
-        # 4. 3-WELL RESERVOIR (calibrated on Slot_1: pitch 42.6mm; Slot_2: A1=95.5, A2=57.0, A3=12.0)
+        # 4. 3-WELL RESERVOIR (calibrated on Slot_1: A1=(235.05, 5.27), pitch 42.6mm; Slot_2: A1=95.5, A2=57.0, A3=12.0)
         if kind == "reservoir_3" or (kind is None and front):
             if slot_name == "Slot_2":
                 col_x = [95.5, 57.0, 12.0]
@@ -6115,7 +6856,9 @@ class LIMSMasterApp:
             ci = c_idx if (c_idx is not None and 0 <= c_idx < 3) else 0
             if c_idx is None and well_id in ("1", "2", "3"):
                 ci = int(well_id) - 1
-            return ox + col_dx[ci], oy + (0.0 if front else 31.5)
+            if slot_name == "Slot_1":
+                return round(235.05 + col_dx[ci], 2), 5.27
+            return round(ox + col_dx[ci], 2), oy + (0.0 if front else 31.5)
 
         # 5. 6-COLUMN RESERVOIR
         if kind == "reservoir_6":
@@ -6141,13 +6884,13 @@ class LIMSMasterApp:
                 return ox + 7.15 - (c_idx * 19.3), oy + (0.0 if front else 24.3) + (r_idx * 19.3)
             return cx, cy
 
-        # 7. 2x6 TUBE RACK (2 mL Falcon / Microcentrifuge Tubes on 90mm Height Block)
-        # User calibrated: Slot 1 A1 is at X = 245.0, Y = 0.0, rim Z = 75.0mm
+        # 7. 2x6 TUBE RACK / 3-WELL RESERVOIR ON SLOT 1
+        # User calibrated: Slot 1 A1 is at X = 235.05, Y = 5.27
         if kind == "tube_rack_2x6":
-            orig_x = 245.0 if slot_obj.x_abs >= 70.0 else (245.0 - 135.2)
-            orig_y = 0.0 if front else oy
+            orig_x = 235.05 if slot_obj.x_abs >= 70.0 else (245.0 - 135.2)
+            orig_y = 5.27 if front else oy
             if r_idx is not None and 0 <= r_idx < 2 and c_idx is not None and 0 <= c_idx < 6:
-                return orig_x - (c_idx * 18.0), orig_y + (r_idx * 18.0)
+                return round(orig_x - (c_idx * 18.0), 2), round(orig_y + (r_idx * 18.0), 2)
             return cx, cy
 
         # 8. DATA-DRIVEN LABWARE: geometry read from its JSON "kinematics" block
@@ -6180,63 +6923,80 @@ class LIMSMasterApp:
         - Applies `tip_offset_rows * 9.0` mm Y shift for offset partial tip-picking / tip-shoveling.
         - Applies `self.eight_ch_cal_offset['X']` and `self.eight_ch_cal_offset['Y']` fine calibration trims.
         """
+        # multi-channel action (mounted_channels with range/count or eight_ch_symmetric)
         m_channels = str((step or {}).get("mounted_channels", "")).strip().upper()
-        is_multi_channel_action = bool(m_channels and len(m_channels) > 1 and m_channels not in ("1", "CH1", "A"))
+        parsed_m_count = self._parse_mounted_tip_count(m_channels)
+        is_multi_channel_action = bool(
+            (parsed_m_count is not None and parsed_m_count > 1)
+            or (m_channels and len(m_channels) > 1 and m_channels not in ("1", "CH1", "A") and parsed_m_count != 1)
+        )
         is_8ch_step = bool(step and step.get('eight_ch_symmetric')) or is_multi_channel_action
-        if not is_8ch_step and getattr(self.lims.pipettor, 'multichannel', False):
-            # Treat as 8-ch step if workflow contains 8-ch symmetric steps or multi-channel actions
-            is_8ch_step = any(s.get('eight_ch_symmetric') or bool((s.get('mounted_channels') or '').count('-') > 0) for s in getattr(self, 'workflow_sequence', []))
 
         lw_obj = self.lims.deck_labware.get(slot_name)
         kind = self._lw_kind(lw_obj)
+        is_300ul = (
+            ("300" in getattr(self, "active_profile_id", ""))
+            or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
+            or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
+            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
+            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
+            or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 0) == 300.0)
+        )
+
+        # Direct Machine 3 (300 µL Single-Channel) Resolution:
+        # Strictly dispatch to exact well coordinates with zero 8-channel or manifold offset
+        if is_300ul:
+            return self._calculate_xy(slot_name, well_id)
+
         is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
 
         # Machine 2 (1-10 µL ONLY): 8-channel multi-head fixed-center kinematics across all plate/tip slots
-        # Prevents any wall collision by keeping the 8-channel manifold carriage centered over the slots.
-        # Verified seating / alignment calibrations:
-        # - Front Slots (Slot 3, Slot 4): Carriage Y = 84.14 mm (5-tip Y = 56.96 mm)
-        # - Rear Slots (Slot 5, Slot 6):  Carriage Y = 178.31 mm (5-tip Y = 151.13 mm)
-        # Carriage X is derived solely from the column index (9.0 mm pitch).
+        # ONLY applies when executing an actual multi-channel action (e.g. 5-tip A-E or 8-tip symmetric).
+        # Single-tip / single-channel operations must resolve strictly to the exact well coordinate.
         is_m2_reservoir_or_waste = (slot_name == "Slot_6" and kind in ("waste", "reservoir_3", "reservoir_6", "reservoir_7")) or (slot_name in ("Slot_1", "Slot_2"))
-        if is_10ul and slot_name in ("Slot_3", "Slot_4", "Slot_5", "Slot_6") and not is_m2_reservoir_or_waste:
+        if is_10ul and is_8ch_step and slot_name in ("Slot_3", "Slot_4", "Slot_5", "Slot_6") and not is_m2_reservoir_or_waste:
             w_str = str(well_id or "A1").strip().upper()
             col_digits = "".join(ch for ch in w_str if ch.isdigit()) or "1"
             col_i = max(0, min(11, int(col_digits) - 1))
 
+            raw_m_ch = str((step or {}).get("mounted_channels", "")).strip().upper()
+            parsed_tips = self._parse_mounted_tip_count(raw_m_ch)
+            if parsed_tips is not None:
+                num_tips = parsed_tips
+            elif not step.get('eight_ch_symmetric'):
+                num_tips = 5
+            else:
+                num_tips = 8
+
+            step_lw = str((step or {}).get("labware", "")).lower()
+            is_ehm48_slot = (kind == "ehm48" and "96" not in step_lw) or ("48" in step_lw) or ("myriamed" in step_lw)
+            s56_col_pitch = 18.0 if is_ehm48_slot else 9.0
+
             if slot_name == "Slot_4":
                 learned_dx, _ = getattr(self, 'tip_rack_learned_offset', (0.0, 0.0))
-                tx = round(105.66 - (col_i * 9.0) + learned_dx, 2)
+                base_x, ty = self._m2_slot4_tip_base_xy(num_tips)
+                tx = round(base_x - (col_i * 9.0) + learned_dx, 2)
             elif slot_name == "Slot_6":
-                tx = round(105.60 - (col_i * 9.0), 2)
+                tx = round(105.60 - (col_i * s56_col_pitch), 2)
             elif slot_name == "Slot_3":
                 tx = round(243.81 - (col_i * 9.0), 2)
             else:  # Slot_5
-                tx = round(243.24 - (col_i * 9.0), 2)
+                tx = round(242.98 - (col_i * s56_col_pitch), 2)
 
-            m_ch = str((step or {}).get("mounted_channels", "A-H")).strip().upper()
-            num_tips = 8
-            if m_ch:
-                if "-" in m_ch:
-                    parts = m_ch.split("-")
-                    if len(parts) == 2 and parts[0] in "ABCDEFGH" and parts[1] in "ABCDEFGH":
-                        num_tips = max(1, min(8, ord(parts[1]) - ord(parts[0]) + 1))
-                elif len(m_ch) == 1 and m_ch in "ABCDEFGH":
-                    num_tips = 1
-
-            if slot_name in ("Slot_3", "Slot_4"):
+            if slot_name == "Slot_3":
                 if num_tips == 5:
-                    ty = 56.96
+                    ty = 57.12
                 elif num_tips == 8:
                     ty = 84.14
                 else:
                     ty = round(84.14 - (8 - num_tips) * 9.06, 2)
-            else:
+            elif slot_name in ("Slot_5", "Slot_6"):
                 if num_tips == 5:
-                    ty = 151.13
+                    ty = 147.64 if slot_name == "Slot_5" else 146.81
                 elif num_tips == 8:
-                    ty = 178.31
+                    ty = 179.14 if slot_name == "Slot_5" else 178.31
                 else:
-                    ty = round(178.31 - (8 - num_tips) * 9.06, 2)
+                    ty = round((179.14 if slot_name == "Slot_5" else 178.31) - (8 - num_tips) * 9.06, 2)
 
             offset_rows = int((step or {}).get('tip_offset_rows', 0) or 0)
             ty += offset_rows * 9.0
@@ -6250,7 +7010,8 @@ class LIMSMasterApp:
             tx = max(0.0, min(tx, max_x))
             ty = max(0.0, min(ty, max_y))
 
-            self.logger.info(f"🎯 [MACHINE 2: 1-10µL] Resolved {slot_name} {well_id}: X={tx:.2f}mm, Y={ty:.2f}mm (Slot Center Y={'84.14' if slot_name in ('Slot_3', 'Slot_4') else '178.31'}mm)")
+            slot_center_str = f"{ty:.2f}" if slot_name == "Slot_4" else ("84.14" if slot_name == "Slot_3" else "178.31")
+            self.logger.info(f"🎯 [MACHINE 2: 1-10µL] Resolved multi-channel {slot_name} {well_id}: X={tx:.2f}mm, Y={ty:.2f}mm (Slot Center Y={slot_center_str}mm)")
             return tx, ty
 
         if not is_8ch_step:
@@ -6258,10 +7019,10 @@ class LIMSMasterApp:
             if not coords:
                 return None
             tx, ty = coords
-            # When an 8-channel head is mounted on the carriage, Nozzle 1 is physically at (ty - 31.50mm).
-            # When executing a single-well step with Channel 1 (Nozzle 1), shift carriage by +31.50mm in Y
-            # so Nozzle 1 lands centered at ty, and Nozzles 2..8 land centered over subsequent rows (never on walls).
-            if self.lims.pipettor.multichannel and kind in ("ehm48", "plate96", "tip_rack"):
+            # Only shift +31.50mm for Machine 1 (8×1000 µL) where the 8-channel manifold is permanently fixed
+            # and a single-well operation uses Nozzle 1 (Row A). Never shift for Machine 2 or Machine 3.
+            is_m1_8ch = ("1000" in getattr(self, "active_profile_id", "")) or ("machine_1" in getattr(self, "active_profile_id", ""))
+            if is_m1_8ch and getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "multichannel", False) and kind in ("ehm48", "plate96", "tip_rack"):
                 ty += 31.50
             return tx, ty
 
@@ -6382,32 +7143,49 @@ class LIMSMasterApp:
 
         # Persistent 8-channel / calibrated heights memory lookup (GUI remembers operator depths)
         if hasattr(self, 'calibrated_heights'):
-            is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
+            is_300ul = (
+                ("300" in getattr(self, "active_profile_id", ""))
+                or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
+                or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
+                or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
+                or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
+                or (not is_8ch and getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) >= 200.0)
+            )
+            is_10ul = not is_300ul and (
+                ("10ul" in getattr(self, "active_profile_id", ""))
+                or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
+            )
             is_triplicate = "triplicate" in str(getattr(self, "current_protocol_file", "")).lower() or "triplicate" in str(getattr(self, "loaded_protocol_name", "")).lower()
             is_96 = (kind in ("plate96", None)) or is_triplicate or "96" in str(getattr(labware_obj, "source_file", "")).lower() or "96" in str(getattr(labware_obj, "name", "")).lower()
-            # Machine 2 (1-10 µL): Enforce unified plate / EHM depth across Slot 3, Slot 5, and Slot 6
-            # (as deep as 96-well: Aspirate/Mix = 78.40mm, Dispense = 68.43mm)
-            if is_10ul and slot_name in ("Slot_3", "Slot_5", "Slot_6") and (kind in ("ehm48", "plate96") or is_96):
+            # EHM 48-Well Plates (Slot 5 & Slot 6) calibrated depth: 72.35mm (safe, prevents tip bending)
+            if kind == "ehm48" or (slot_name in ("Slot_5", "Slot_6") and "reservoir" not in str(kind) and "waste" not in str(kind) and "96" not in str(getattr(labware_obj, "source_file", "")).lower()):
+                def_ehm_asp = 72.35 if (is_10ul or is_300ul) else 24.17
+                def_ehm_disp = 62.35 if (is_10ul or is_300ul) else 14.17
                 if action in ("Aspirate Media", "Mix Well") or int(mix_cycles or 0) > 0:
-                    return min(float(self.calibrated_heights.get("ehm_aspirate_z", self.calibrated_heights.get("plate96_aspirate_z", 78.40))) + slot_z_offset + extra_z, 103.5)
+                    return min(float(self.calibrated_heights.get("ehm_aspirate_z", def_ehm_asp)) + slot_z_offset + extra_z, 103.5)
                 elif action == "Dispense Media":
-                    return min(float(self.calibrated_heights.get("ehm_dispense_z", self.calibrated_heights.get("plate96_dispense_z", 68.43))) + slot_z_offset + extra_z, 103.5)
-
-            if kind == "ehm48":
+                    return min(float(self.calibrated_heights.get("ehm_dispense_z", def_ehm_disp)) + slot_z_offset + extra_z, 103.5)
+            elif kind == "plate96" or (is_8ch and slot_name in ("Slot_3", "Slot_5") and is_96) or (is_300ul and slot_name in ("Slot_3", "Slot_5")):
+                def_p96_asp = 98.72 if is_300ul else 78.40
+                def_p96_disp = 98.72 if is_300ul else 68.43
+                raw_asp = 98.72 if is_300ul else float(self.calibrated_heights.get("plate96_aspirate_z", def_p96_asp))
+                raw_disp = 98.72 if is_300ul else float(self.calibrated_heights.get("plate96_dispense_z", def_p96_disp))
                 if action in ("Aspirate Media", "Mix Well") or int(mix_cycles or 0) > 0:
-                    return min(float(self.calibrated_heights.get("ehm_aspirate_z", 78.40 if is_10ul else 24.17)) + slot_z_offset + extra_z, 103.5)
+                    return min(raw_asp + slot_z_offset + extra_z, 103.5)
                 elif action == "Dispense Media":
-                    return min(float(self.calibrated_heights.get("ehm_dispense_z", 68.43 if is_10ul else 14.17)) + slot_z_offset + extra_z, 103.5)
-            elif kind == "plate96" or (is_8ch and slot_name in ("Slot_3", "Slot_5") and is_96):
-                if action in ("Aspirate Media", "Mix Well") or int(mix_cycles or 0) > 0:
-                    return min(float(self.calibrated_heights.get("plate96_aspirate_z", 78.40)) + slot_z_offset + extra_z, 103.5)
-                elif action == "Dispense Media":
-                    return min(float(self.calibrated_heights.get("plate96_dispense_z", 68.43)) + slot_z_offset + extra_z, 103.5)
-            elif (slot_name in ("Slot_6", "Slot_1", "Slot_2") and ("reservoir" in str(kind) or "waste" in str(kind))) or kind in ("reservoir_7", "reservoir_6", "reservoir_3", "waste"):
+                    is_dmso_dispense = is_300ul and (
+                        getattr(self, "last_aspirate_slot", None) in ("Slot_1", "Slot_6")
+                        or getattr(self, "last_aspirate_lw_kind", None) in ("reservoir_3", "reservoir_7", "reservoir_6", "tube_rack_2x6")
+                    )
+                    if is_dmso_dispense:
+                        return min(98.72 + slot_z_offset + extra_z, 103.5)
+                    return min(raw_disp + slot_z_offset + extra_z, 103.5)
+            elif (slot_name in ("Slot_6", "Slot_1", "Slot_2") and ("reservoir" in str(kind) or "waste" in str(kind) or (is_300ul and slot_name == "Slot_1"))) or kind in ("reservoir_7", "reservoir_6", "reservoir_3", "waste"):
                 if action == "Dispense Media":
                     return min(float(self.calibrated_heights.get("waste_dispense_z", 8.37)) + slot_z_offset + extra_z, 103.5)
                 elif action in ("Aspirate Media", "Mix Well"):
-                    return min(float(self.calibrated_heights.get("reservoir_aspirate_z", 90.42)) + slot_z_offset + extra_z, 103.5)
+                    res_key = "reservoir_3_aspirate_z" if (slot_name in ("Slot_1", "Slot_2") and "reservoir_3_aspirate_z" in self.calibrated_heights) else "reservoir_aspirate_z"
+                    return min(float(self.calibrated_heights.get(res_key, 86.0 if is_300ul else 90.42)) + slot_z_offset + extra_z, 103.5)
                 elif action == "Discard Tip":
                     return min(float(self.calibrated_heights.get("waste_tip_drop_z", 8.37)) + slot_z_offset + extra_z, 103.5)
             elif slot_name == "Slot_4" and action == "Discard Tip":
@@ -6463,6 +7241,265 @@ class LIMSMasterApp:
             return min(base_z + slot_z_offset + extra_z, 103.5)
 
         return 0.0
+
+    def prompt_for_return_tip_well(self):
+        """
+        Direct Operation: Returns/ejects mounted tip(s) to a specific slot and well,
+        dynamically reading the assigned labware and valid wells from Deck Setup.
+        """
+        if not self.lims.hw.is_initialized:
+            messagebox.showerror("Safety Interlock", "Hardware must be initialized first.")
+            return
+
+        top = tk.Toplevel(self.root)
+        top.title("Return Tip to Specific Well")
+        top.geometry("460x340")
+        top.resizable(False, False)
+        top.transient(self.root)
+        top.grab_set()
+
+        f = ttk.Frame(top, padding=15)
+        f.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            f,
+            text="Return Tip(s) to Specific Slot & Well",
+            font=("Arial", 11, "bold"),
+            foreground="#0d6efd",
+        ).pack(anchor="w", pady=(0, 4))
+        ttk.Label(
+            f,
+            text="Reads assigned labware and well grid directly from Deck Setup (Tab 2):",
+            font=("Arial", 9),
+            foreground="#555",
+        ).pack(anchor="w", pady=(0, 10))
+
+        # Slot Selection (prioritize slots with assigned labware in Deck Setup)
+        slot_choices = [s for s in self.placed_slots if s in self.lims.deck_labware]
+        for s in self.placed_slots:
+            if s and s not in slot_choices:
+                slot_choices.append(s)
+        for s in [f"Slot_{i}" for i in range(1, 7)]:
+            if s not in slot_choices:
+                slot_choices.append(s)
+
+        default_slot = self.get_default_tip_slot()
+        if default_slot not in slot_choices and slot_choices:
+            default_slot = slot_choices[0]
+
+        f_slot = ttk.Frame(f)
+        f_slot.pack(fill=tk.X, pady=4)
+        ttk.Label(f_slot, text="Deck Slot:", width=15, anchor="w", font=("Arial", 9, "bold")).pack(side=tk.LEFT)
+        slot_var = tk.StringVar(value=default_slot)
+        cb_slot = ttk.Combobox(f_slot, textvariable=slot_var, values=slot_choices, state="readonly", width=24)
+        cb_slot.pack(side=tk.LEFT)
+
+        f_lw = ttk.Frame(f)
+        f_lw.pack(fill=tk.X, pady=4)
+        ttk.Label(f_lw, text="Deck Labware:", width=15, anchor="w", font=("Arial", 9, "bold")).pack(side=tk.LEFT)
+        lbl_lw_val = ttk.Label(f_lw, text="", font=("Arial", 9), foreground="#0056b3")
+        lbl_lw_val.pack(side=tk.LEFT, anchor="w")
+
+        f_well = ttk.Frame(f)
+        f_well.pack(fill=tk.X, pady=4)
+        ttk.Label(f_well, text="Target Well:", width=15, anchor="w", font=("Arial", 9, "bold")).pack(side=tk.LEFT)
+        well_var = tk.StringVar(value="A1")
+        cb_well = ttk.Combobox(f_well, textvariable=well_var, width=24)
+        cb_well.pack(side=tk.LEFT)
+
+        f_z = ttk.Frame(f)
+        f_z.pack(fill=tk.X, pady=4)
+        ttk.Label(f_z, text="Drop Z Height (mm):", width=15, anchor="w", font=("Arial", 9, "bold")).pack(side=tk.LEFT)
+        z_var = tk.StringVar(value=f"{float(self.calibrated_heights.get('tip_rack_discard_z', 40.50)):.2f}")
+        ent_z = ttk.Entry(f_z, textvariable=z_var, width=12, justify="center")
+        ent_z.pack(side=tk.LEFT)
+
+        lbl_coords_preview = ttk.Label(f, text="", font=("Consolas", 9), foreground="#333333", justify="left")
+        lbl_coords_preview.pack(fill=tk.X, pady=(8, 6))
+
+        def _get_wells_for_slot(s_name: str) -> list:
+            lw = self.lims.deck_labware.get(s_name)
+            kind = self._lw_kind(lw)
+            if lw and getattr(lw, "wells", None):
+                raw_wells = [str(w).upper() for w in lw.wells.keys()]
+                if kind in ("tip_rack", "plate96"):
+                    ordered = [w for w in TIP_ORDER_96 if w in set(raw_wells)]
+                    if ordered:
+                        return ordered
+                return raw_wells
+            if kind in ("tip_rack", "plate96"):
+                return list(TIP_ORDER_96)
+            if kind == "ehm48":
+                return [f"{r}{c}" for c in range(1, 7) for r in "ABCDEFGH"]
+            if kind == "reservoir_7":
+                return [f"A{c}" for c in range(1, 8)]
+            if kind == "reservoir_6":
+                return [f"A{c}" for c in range(1, 7)]
+            if kind == "reservoir_3":
+                return ["A1", "A2", "A3"]
+            if kind == "tube_rack_2x6":
+                return [f"{r}{c}" for r in "AB" for c in range(1, 7)]
+            return list(TIP_ORDER_96)
+
+        def _update_preview(*args):
+            s = slot_var.get()
+            w = (well_var.get() or "A1").strip().upper()
+            lw = self.lims.deck_labware.get(s)
+            kind = self._lw_kind(lw)
+            step_ctx = {"action": "Discard Tip", "eight_ch_symmetric": bool(self.lims.pipettor.multichannel)}
+            coords = self._resolve_step_xy(step_ctx, s, w) or self._calculate_xy(s, w)
+            tx, ty = coords if coords else (0.0, 0.0)
+            try:
+                dz = float(z_var.get())
+            except Exception:
+                dz = 40.50
+            mode_note = "8-Channel Column Return" if self.lims.pipettor.multichannel else "Single-Channel Well Return"
+            lbl_coords_preview.config(
+                text=f"Target: {s} -> Well {w} ({kind or 'unassigned'})\n"
+                     f"Resolved Coordinates: X={tx:.2f} mm, Y={ty:.2f} mm, Z={dz:.2f} mm [{mode_note}]"
+            )
+
+        def _on_slot_changed(*args):
+            s = slot_var.get()
+            lw = self.lims.deck_labware.get(s)
+            kind = self._lw_kind(lw)
+            if lw:
+                lw_name = getattr(lw, "name", "Labware")
+                lw_src = getattr(lw, "source_file", "")
+                lbl_lw_val.config(text=f"{lw_name} ({lw_src})" if lw_src else lw_name)
+            else:
+                lbl_lw_val.config(text="(No labware assigned in Deck Setup)")
+
+            wells = _get_wells_for_slot(s)
+            cb_well["values"] = wells
+
+            # Default well: if returning to tip rack with consumed tips, suggest the most recently consumed or A1
+            consumed = list(self._get_tip_tracker(s).get("consumed", ())) if s in getattr(self, "session_tip_tracker", {}) else []
+            if consumed:
+                ordered_consumed = [w for w in wells if w in set(consumed)]
+                if ordered_consumed:
+                    well_var.set(ordered_consumed[-1])
+                elif well_var.get() not in wells and wells:
+                    well_var.set(wells[0])
+            elif well_var.get() not in wells and wells:
+                well_var.set(wells[0])
+
+            # Pre-fill calibrated drop Z for the selected slot/labware
+            if kind == "tip_rack" or s == "Slot_4":
+                calc_z = float(self.calibrated_heights.get("tip_rack_discard_z", 40.50))
+            else:
+                calc_z = self._calculate_z("Discard Tip", lw, well_var.get() or "A1", "auto", 40.50, s)
+                if calc_z <= 0.0:
+                    calc_z = 40.50
+            z_var.set(f"{calc_z:.2f}")
+            _update_preview()
+
+        slot_var.trace_add("write", _on_slot_changed)
+        well_var.trace_add("write", _update_preview)
+        z_var.trace_add("write", _update_preview)
+        _on_slot_changed()
+
+        def on_confirm():
+            s = slot_var.get()
+            w = (well_var.get() or "A1").strip().upper()
+            if not s or not w:
+                messagebox.showwarning("Input Missing", "Please select both a Deck Slot and a Target Well.", parent=top)
+                return
+            try:
+                drop_z = float(z_var.get())
+            except ValueError:
+                drop_z = float(self.calibrated_heights.get("tip_rack_discard_z", 40.50))
+            top.destroy()
+            threading.Thread(
+                target=self.run_direct_return_tip_routine,
+                args=(s, w, drop_z),
+                daemon=True,
+            ).start()
+
+        btn_frame = ttk.Frame(f)
+        btn_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        tk.Button(
+            btn_frame,
+            text="↩ Return Tip to Well Now",
+            bg="#0d6efd",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            command=on_confirm,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        ttk.Button(btn_frame, text="Cancel", command=top.destroy).pack(side=tk.RIGHT)
+
+    def run_direct_return_tip_routine(self, slot_name: str, well_id: str, drop_z: float = None):
+        """
+        Moves to the exact (X, Y, Z) of `slot_name` / `well_id` based on the labware assigned in Deck Setup,
+        ejects the tip(s), restores session tip memory for that well/column, sets HAS_TIP = False, and homes Z to 0.0 mm.
+        """
+        hw_instance = self.lims.pipettor.hardware
+        well_clean = (well_id or "A1").strip().upper()
+        labware_obj = self.lims.deck_labware.get(slot_name)
+        lw_name = getattr(labware_obj, "name", getattr(labware_obj, "source_file", "Unassigned Labware"))
+        lw_kind = self._lw_kind(labware_obj)
+        is_8ch = bool(getattr(self.lims.pipettor, "multichannel", False))
+
+        step_ctx = {"action": "Discard Tip", "eight_ch_symmetric": is_8ch}
+        coords = self._resolve_step_xy(step_ctx, slot_name, well_clean) or self._calculate_xy(slot_name, well_clean)
+        tx, ty = coords if coords else (0.0, 0.0)
+
+        if drop_z is None:
+            if lw_kind == "tip_rack" or slot_name == "Slot_4":
+                tz = float(self.calibrated_heights.get("tip_rack_discard_z", 40.50))
+            else:
+                tz = self._calculate_z("Discard Tip", labware_obj, well_clean, "auto", 40.50, slot_name)
+                if tz <= 0.0:
+                    tz = 40.50
+        else:
+            tz = float(drop_z)
+        tz = max(0.0, min(tz, 102.0))
+
+        self.logger.info(
+            f"--- Direct Op: Returning Tip to {slot_name} Well {well_clean} "
+            f"[Labware: {lw_name} | X={tx:.2f}mm, Y={ty:.2f}mm, Z={tz:.2f}mm] ---"
+        )
+        try:
+            if hw_instance:
+                hw_instance.move_z(0.0)
+            self.lims.hw.move_to(tx, ty, 0.0, speed=self.speed_var.get())
+            if hw_instance:
+                hw_instance.move_z(tz)
+                hw_instance.eject_tip()
+                time.sleep(0.25)
+                try:
+                    hw_instance.eject_tip()
+                except Exception:
+                    pass
+                hw_instance.move_z(0.0)
+                self._home_z_axis_only(reason=f"Return Tip ({slot_name} {well_clean})")
+
+            # Restore session tip memory if returned into a tip rack
+            if lw_kind == "tip_rack" or slot_name in getattr(self, "session_tip_tracker", {}) or slot_name == "Slot_4":
+                if is_8ch:
+                    for sock in self._expand_8ch_tip_sockets(step_ctx, well_clean):
+                        self.mark_tip_restored(slot_name, sock, redraw=False)
+                    self._schedule_deck_redraw()
+                else:
+                    self.mark_tip_restored(slot_name, well_clean)
+
+            self.has_air_cushion = False
+            self.air_cushion_ul = 0.0
+            self.tip_liquid_ul = 0.0
+            self._set_has_tip(False)
+            self.logger.info(
+                f"Direct Op: Tip successfully returned to {slot_name} Well {well_clean} ({lw_name}). HAS_TIP = False"
+            )
+        except Exception as e:
+            self.logger.critical(
+                f"Error returning tip to {slot_name} Well {well_clean}: {e}. Tip may still be mounted!"
+            )
+            self._set_has_tip(True)
+            if hw_instance:
+                try:
+                    hw_instance.move_z(0.0)
+                except Exception:
+                    pass
 
     def prompt_for_discard_slot(self):
         if not self.lims.hw.is_initialized:
@@ -6547,6 +7584,344 @@ class LIMSMasterApp:
             except Exception:
                 pass
 
+    def prompt_for_m2_step_test(self):
+        """Prompt operator to run the Machine 2 raw piston step sweep diagnostic."""
+        if not self.lims.hw.is_initialized:
+            messagebox.showerror("Safety Interlock", "Hardware must be initialized first.")
+            return
+        if getattr(self, "is_running", False):
+            messagebox.showwarning("Wait", "A protocol is currently running.")
+            return
+
+        top = tk.Toplevel(self.root)
+        top.title("Machine 2 Piston Step Test (1-10 µL Head)")
+        top.geometry("500x400")
+        top.transient(self.root)
+
+        f = ttk.Frame(top, padding=14)
+        f.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            f,
+            text="Machine 2 Raw Piston Step-Sweep Calibration",
+            font=("Arial", 11, "bold"),
+        ).pack(anchor="w")
+
+        checklist = ttk.LabelFrame(f, text=" Deck Checklist ", padding=8)
+        checklist.pack(fill=tk.X, pady=(8, 10))
+        ttk.Label(
+            checklist,
+            text=(
+                "1. Fill Slot 3 Col 1 (A1-H1) with water\n"
+                "2. Load fresh 10 µL tips in Slot 4 Col 1 (or check below if already mounted)\n"
+                "3. Keep Slot 2 Waste clear (dispenses & ejects there)"
+            ),
+            justify=tk.LEFT,
+        ).pack(anchor="w")
+
+        default_asp_z = float(self.calibrated_heights.get("plate96_aspirate_z", 78.40))
+        steps_var = tk.StringVar(value="50, 100, 150, 200")
+        tip_slot_var = tk.StringVar(value="Slot_4")
+        tip_well_var = tk.StringVar(value="A1")
+        water_slot_var = tk.StringVar(value="Slot_3")
+        water_well_var = tk.StringVar(value="A1")
+        asp_z_var = tk.StringVar(value=f"{default_asp_z:.2f}")
+        already_mounted = bool(getattr(self, "_worker_has_tip", False) or (hasattr(self, "has_tip_var") and self.has_tip_var.get()))
+        skip_pickup_var = tk.BooleanVar(value=already_mounted)
+        eject_end_var = tk.BooleanVar(value=True)
+
+        grid = ttk.Frame(f)
+        grid.pack(fill=tk.X, pady=(0, 8))
+
+        rows = [
+            ("Piston steps (comma-sep):", steps_var),
+            ("Tip slot / col:", None),
+            ("Water slot / col:", None),
+            ("Aspirate Z (mm):", asp_z_var),
+        ]
+        for idx, (label, var) in enumerate(rows):
+            ttk.Label(grid, text=label).grid(row=idx, column=0, sticky="w", pady=3, padx=(0, 8))
+            if var is not None:
+                ttk.Entry(grid, textvariable=var, width=28).grid(row=idx, column=1, columnspan=2, sticky="ew", pady=3)
+            elif idx == 1:
+                ttk.Entry(grid, textvariable=tip_slot_var, width=12).grid(row=idx, column=1, sticky="w", pady=3)
+                ttk.Entry(grid, textvariable=tip_well_var, width=10).grid(row=idx, column=2, sticky="w", pady=3, padx=(6, 0))
+            else:
+                ttk.Entry(grid, textvariable=water_slot_var, width=12).grid(row=idx, column=1, sticky="w", pady=3)
+                ttk.Entry(grid, textvariable=water_well_var, width=10).grid(row=idx, column=2, sticky="w", pady=3, padx=(6, 0))
+
+        ttk.Checkbutton(
+            f,
+            text="Tips already mounted (skip Slot 4 pickup)",
+            variable=skip_pickup_var,
+        ).pack(anchor="w", pady=2)
+        ttk.Checkbutton(
+            f,
+            text="Eject tips at Slot 2 Waste when finished",
+            variable=eject_end_var,
+        ).pack(anchor="w", pady=2)
+
+        def on_confirm():
+            try:
+                parsed_steps = [float(tok.strip()) for tok in steps_var.get().split(",") if tok.strip()]
+                if not parsed_steps or any(s <= 0 for s in parsed_steps):
+                    raise ValueError("Enter one or more positive step counts.")
+                az = float(asp_z_var.get().strip())
+            except ValueError as err:
+                messagebox.showerror("Invalid Input", str(err), parent=top)
+                return
+
+            kwargs = {
+                "steps_list": parsed_steps,
+                "tip_slot": tip_slot_var.get().strip() or "Slot_4",
+                "tip_well": (tip_well_var.get().strip() or "A1").upper(),
+                "water_slot": water_slot_var.get().strip() or "Slot_3",
+                "water_well": (water_well_var.get().strip() or "A1").upper(),
+                "aspirate_z": az,
+                "skip_tip_pickup": bool(skip_pickup_var.get()),
+                "eject_at_end": bool(eject_end_var.get()),
+            }
+            top.destroy()
+            threading.Thread(target=self.run_m2_piston_step_sweep, kwargs=kwargs, daemon=True).start()
+
+        btn_frame = ttk.Frame(f)
+        btn_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        tk.Button(
+            btn_frame,
+            text="Start Step Sweep",
+            bg="#0d6efd",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            command=on_confirm,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        ttk.Button(btn_frame, text="Cancel", command=top.destroy).pack(side=tk.RIGHT)
+
+    def _m2_pause_prompt(self, title: str, message: str, pause_callback=None) -> bool:
+        """Pause step sweep safely on main thread (or via pause_callback/headless)."""
+        if pause_callback is not None:
+            return bool(pause_callback(title, message))
+        if getattr(self, "headless_test_mode", False):
+            return True
+        done = threading.Event()
+        result = {"ok": False}
+
+        def _ask():
+            try:
+                result["ok"] = bool(messagebox.askokcancel(title, message, parent=self.root))
+            finally:
+                done.set()
+
+        self.root.after(0, _ask)
+        done.wait()
+        return result["ok"]
+
+    def _m2_resolve_col_xy(self, action: str, slot_name: str, well_id: str, fallback: tuple[float, float]) -> tuple[float, float]:
+        """Resolve 8-channel XY via deck calibration, falling back to verified Machine 2 coords."""
+        step_ctx = {"action": action, "eight_ch_symmetric": True}
+        try:
+            coords = self._resolve_step_xy(step_ctx, slot_name, well_id)
+            if coords and (coords[0] != 0.0 or coords[1] != 0.0):
+                return float(coords[0]), float(coords[1])
+        except Exception:
+            pass
+        return fallback
+
+    def run_m2_piston_step_sweep(
+        self,
+        steps_list=None,
+        tip_slot: str = "Slot_4",
+        tip_well: str = "A1",
+        water_slot: str = "Slot_3",
+        water_well: str = "A1",
+        aspirate_z=None,
+        skip_tip_pickup: bool = False,
+        eject_at_end: bool = True,
+        pause_callback=None,
+    ):
+        """
+        Execute a stepped raw-piston aspiration diagnostic for Machine 2 (1-10 µL 8-channel):
+        1. Picks up 8 tips at Slot 4 (unless skip_tip_pickup=True).
+        2. For each step count (default [50, 100, 150, 200]):
+           - Moves to Slot 3 water column and lowers to plate96_aspirate_z (78.40 mm).
+           - Aspirates raw piston `steps` via Control.Aspirate(float(steps), True, True)
+             (or `hw.aspirate(steps / 2.0)` fallback in simulation/mocks), logging P position & errors.
+           - Retracts to Z=0.0 so operator can inspect/measure drawn water.
+           - Moves to Slot 2 Waste (95.5, 13.0) and calls Control.DispenseAll(True) (or dispense fallback).
+        3. Ejects tips at Slot 2 Waste if eject_at_end=True and homes Z to 0.0.
+        """
+        hw = getattr(getattr(self.lims, "pipettor", None), "hardware", None)
+        if not hw:
+            self.logger.error("Machine 2 Step Sweep aborted: hardware not initialized.")
+            return []
+
+        raw_steps = list(steps_list) if steps_list is not None else [50, 100, 150, 200]
+        steps_seq = [float(s) for s in raw_steps if float(s) > 0]
+        if not steps_seq:
+            self.logger.error("Machine 2 Step Sweep aborted: no positive step counts provided.")
+            return []
+
+        asp_z = float(aspirate_z if aspirate_z is not None else self.calibrated_heights.get("plate96_aspirate_z", 78.40))
+        asp_z = max(0.0, min(asp_z, 102.0))
+        waste_disp_z = max(0.0, min(float(self.calibrated_heights.get("waste_dispense_z", 8.37)), 102.0))
+        waste_drop_z = max(0.0, min(float(self.calibrated_heights.get("waste_tip_drop_z", 8.37)), 102.0))
+        speed = self.speed_var.get() if hasattr(self, "speed_var") else 100
+
+        ctrl = getattr(getattr(hw, "_Pipettor__instrument", None), "Control", None)
+        results = []
+        aborted = False
+
+        self.logger.info(
+            f"=== Direct Op M2_STEP_TEST: Piston sweep {steps_seq} | Water={water_slot} {water_well} (Z={asp_z:.2f}mm) | Control={'DLL' if ctrl else 'Wrapper'} ==="
+        )
+        try:
+            hw.move_z(0.0)
+
+            if not skip_tip_pickup:
+                tip_x, tip_y = self._m2_resolve_col_xy("Pick Up Tip", tip_slot, tip_well, (105.47, 84.99))
+                collar_z = float(self.calibrated_heights.get("tip_10ul_collar_z", self.calibrated_heights.get("tip_rack_collar_z", 63.96)))
+                approach_z = float(self.calibrated_heights.get("tip_10ul_approach_z", self.calibrated_heights.get("tip_rack_pickup_approach_z", 50.0)))
+                configured_limit = float(self.calibrated_heights.get("tip_10ul_limit_z", self.calibrated_heights.get("tip_rack_pickup_limit_z", 75.0)))
+                pickup_limit = min(80.0, max(68.0, configured_limit))
+                extra_press = float(self.calibrated_heights.get("tip_10ul_extra_press_mm", self.calibrated_heights.get("tip_pickup_extra_press_mm", 2.50)))
+                valid_collar_min = 48.0
+                valid_collar_max = max(74.0, collar_z + 8.0)
+                hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+
+                self.logger.info(
+                    f"[M2_STEP_TEST] Picking up 8 tips at {tip_slot} {tip_well} "
+                    f"(X={tip_x:.2f}, Y={tip_y:.2f}, approach={approach_z:.2f}, limit={pickup_limit:.2f}mm)"
+                )
+                self.lims.hw.move_to(tip_x, tip_y, 0.0, speed=speed)
+                time.sleep(0.05)
+                hw.z_speed = hw_speed
+                hw.move_z(approach_z)
+                hw.z_speed = 3
+                try:
+                    hw.tip_pickup_force = 26
+                except Exception:
+                    pass
+
+                pick_ok = False
+                try:
+                    hw.pick_tip(pickup_limit)
+                    pick_ok = True
+                except Exception as pe:
+                    self.logger.warning(f"[M2_STEP_TEST] pick_tip hardware return/exception ({type(pe).__name__}): {pe}")
+                    pick_ok = False
+
+                curr_z = float(getattr(hw, "z_position", 0.0) or 0.0)
+                valid_collar = (valid_collar_min <= curr_z <= valid_collar_max)
+                is_seated = valid_collar or (
+                    pick_ok and curr_z >= valid_collar_min and curr_z <= max(valid_collar_max, pickup_limit - 0.1)
+                )
+                if not is_seated:
+                    hw.z_speed = hw_speed
+                    hw.move_z(0.0)
+                    raise RuntimeError(
+                        f"Tip pickup did not seat at collar (Z={curr_z:.2f}mm, expected {valid_collar_min:.1f}-{valid_collar_max:.1f}mm, pick_ok={pick_ok}). "
+                        "Verify tips in Slot 4 Col 1 or check 'Tips already mounted'."
+                    )
+
+                if extra_press > 0:
+                    try:
+                        press_target = min(pickup_limit, curr_z + extra_press)
+                        self.logger.info(f"[M2_STEP_TEST] Seating tips firmly at Z={press_target:.2f}mm...")
+                        hw.z_speed = 2
+                        hw.move_z(press_target)
+                        time.sleep(0.25)
+                        if press_target - curr_z >= 1.0:
+                            hw.move_z(max(curr_z, press_target - 1.0))
+                            time.sleep(0.1)
+                            hw.move_z(press_target)
+                            time.sleep(0.25)
+                    except Exception as se:
+                        self.logger.warning(f"[M2_STEP_TEST] Tip seating press notice: {se}")
+
+                hw.z_speed = hw_speed
+                hw.move_z(0.0)
+                if hasattr(self, "mark_tip_consumed"):
+                    for sock in self._expand_8ch_tip_sockets({"action": "Pick Up Tip", "eight_ch_symmetric": True}, tip_well):
+                        self.mark_tip_consumed(tip_slot, sock, redraw=False)
+                    if hasattr(self, "_schedule_deck_redraw"):
+                        self._schedule_deck_redraw()
+                self._set_has_tip(True)
+
+            water_x, water_y = self._m2_resolve_col_xy("Aspirate Media", water_slot, water_well, (243.81, 84.14))
+            waste_x, waste_y = (95.5, 13.0)
+
+            for idx, steps in enumerate(steps_seq, start=1):
+                self.lims.hw.move_to(water_x, water_y, 0.0, speed=speed)
+                hw.move_z(asp_z)
+
+                p_before = ctrl.PollPosition("P", True) if ctrl else None
+                if ctrl:
+                    asp_ok = ctrl.Aspirate(float(steps), True, True)
+                    p_after = ctrl.PollPosition("P", True)
+                    err_m = ctrl.PollError("M")
+                    err_p = ctrl.PollError("P")
+                    err_code = getattr(ctrl, "ErrorCode", None)
+                    msg = (
+                        f"[M2_STEP_TEST] Step {idx}/{len(steps_seq)}: Control.Aspirate({steps:.0f}, True, True) -> {asp_ok} | "
+                        f"P: {p_before} -> {p_after} | Err(M={err_m}, P={err_p}, Code={err_code})"
+                    )
+                else:
+                    equiv_ul = float(steps) / 2.0
+                    hw.aspirate(equiv_ul)
+                    p_after = None
+                    asp_ok = True
+                    msg = f"[M2_STEP_TEST] Step {idx}/{len(steps_seq)}: Wrapper hw.aspirate({equiv_ul:.1f} uL = {steps:.0f} steps)"
+
+                self.logger.info(msg)
+                results.append({"steps": float(steps), "p_before": p_before, "p_after": p_after, "ok": asp_ok})
+
+                hw.move_z(0.0)
+                prompt_msg = (
+                    f"{msg}\n\n"
+                    f"Tips are raised at Z=0.0 mm over {water_slot} {water_well}.\n"
+                    f"Inspect or measure drawn water volume, then click OK to dispense into { 'Slot 2 Waste' } and continue "
+                    f"(or Cancel to stop sweep cleanly)."
+                )
+                keep_going = self._m2_pause_prompt(
+                    f"M2 Step Test ({idx}/{len(steps_seq)}: {steps:.0f} steps)",
+                    prompt_msg,
+                    pause_callback=pause_callback,
+                )
+
+                # Always dispense captured water into waste before continuing or exiting
+                self.lims.hw.move_to(waste_x, waste_y, 0.0, speed=speed)
+                hw.move_z(waste_disp_z)
+                if ctrl:
+                    disp_ok = ctrl.DispenseAll(True)
+                    p_disp = ctrl.PollPosition("P", True)
+                    self.logger.info(f"[M2_STEP_TEST] Control.DispenseAll(True) at Slot 2 Waste -> {disp_ok} | P={p_disp}")
+                else:
+                    hw.dispense_all() if hasattr(hw, "dispense_all") else hw.dispense(float(steps) / 2.0)
+                    self.logger.info(f"[M2_STEP_TEST] Wrapper dispense at Slot 2 Waste for {steps:.0f} steps")
+                hw.move_z(0.0)
+
+                if not keep_going:
+                    aborted = True
+                    self.logger.warning(f"[M2_STEP_TEST] Sweep aborted by user after {steps:.0f} steps.")
+                    break
+
+            if eject_at_end:
+                self.lims.hw.move_to(waste_x, waste_y, 0.0, speed=speed)
+                hw.move_z(waste_drop_z)
+                hw.eject_tip()
+                hw.move_z(0.0)
+                self._set_has_tip(False)
+                self.logger.info("[M2_STEP_TEST] Tips ejected at Slot 2 Waste. HAS_TIP = False")
+
+            self.logger.info(f"=== Direct Op M2_STEP_TEST {'ABORTED' if aborted else 'COMPLETE'} ({len(results)}/{len(steps_seq)} steps tested) ===")
+            return results
+        except Exception as e:
+            self.logger.critical(f"[M2_STEP_TEST] Error during piston step sweep: {type(e).__name__}: {e}")
+            try:
+                hw.move_z(0.0)
+            except Exception:
+                pass
+            raise
+
     def prompt_for_tip_slot(self):
         if not self.lims.hw.is_initialized:
             messagebox.showerror("Safety Interlock", "Hardware must be initialized first.")
@@ -6575,51 +7950,76 @@ class LIMSMasterApp:
             self.logger.error(f"No labware assigned to {slot_name}.")
             return
 
-        wells = list(labware_obj.wells.keys())
+        wells = self._ordered_tip_wells(slot_name)
+        consumed_now = self._get_tip_tracker(slot_name)["consumed"]
         tip_found = False
+
+        is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(self.lims.pipettor, "tip_volume", 200.0) <= 50.0 and getattr(self.lims.pipettor, "multichannel", False))
+        is_8ch = bool(getattr(self.lims.pipettor, "multichannel", False))
+        if is_10ul:
+            collar_z = float(self.calibrated_heights.get("tip_10ul_collar_z", self.calibrated_heights.get("tip_rack_collar_z", 64.49)))
+            configured_limit = float(self.calibrated_heights.get("tip_10ul_limit_z", self.calibrated_heights.get("tip_rack_pickup_limit_z", 75.0)))
+            approach_z = float(self.calibrated_heights.get("tip_10ul_approach_z", self.calibrated_heights.get("tip_rack_pickup_approach_z", 50.0)))
+            pickup_limit = min(80.0, max(68.0, configured_limit))
+            valid_collar_min = 48.0
+            valid_collar_max = max(74.0, collar_z + 8.0)
+        elif is_8ch:
+            collar_z = float(self.calibrated_heights.get("tip_rack_collar_z", 86.36))
+            configured_limit = float(self.calibrated_heights.get("tip_rack_pickup_limit_z", 98.0))
+            approach_z = float(self.calibrated_heights.get("tip_rack_pickup_approach_z", 75.0))
+            pickup_limit = min(99.5, max(88.0, configured_limit))
+            valid_collar_min = 84.0
+            valid_collar_max = min(98.5, configured_limit - 0.5)
+        else:
+            collar_z = float(self.calibrated_heights.get("tip_rack_collar_z", 86.36))
+            configured_limit = max(92.0, float(self.calibrated_heights.get("tip_rack_pickup_limit_z", 92.0)))
+            approach_z = float(self.calibrated_heights.get("tip_rack_pickup_approach_z", 50.0))
+            pickup_limit = min(98.0, max(92.0, configured_limit, collar_z + 4.5))
+            valid_collar_min = 48.0
+            valid_collar_max = max(90.5, min(97.5, pickup_limit - 0.4))
 
         for current_well in wells:
             if self.is_aborted: break
+            if current_well in consumed_now:
+                continue
 
             # Safe tuple unpacking
-            coords = self._calculate_xy(slot_name, current_well)
+            coords = self._resolve_step_xy({"action": "Pick Up Tip"}, slot_name, current_well)
             tx, ty = coords if coords else (0, 0)
 
             if self.lims.pipettor.hardware: self.lims.pipettor.hardware.move_z(0)
             self.lims.hw.move_to(tx, ty, 0, speed=self.speed_var.get())
             time.sleep(0.05)
 
-            self.logger.info(f"Triggering native pick_tip(87.0) search algorithm at {current_well}.")
+            self.logger.info(f"Triggering native pick_tip({pickup_limit:.1f}) search algorithm at {current_well} (X={tx:.2f}, Y={ty:.2f}).")
             try:
                 hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
-                labware_obj = self.lims.deck_labware.get(slot_name)
-                z_height = getattr(labware_obj, 'z_height_mm', 78.18) if labware_obj else 78.18
-                approach_z = max(0.0, min(48.0, z_height - 25.0))
                 if self.lims.pipettor.hardware:
                     self.lims.pipettor.hardware.z_speed = hw_speed
                     self.lims.pipettor.hardware.move_z(approach_z)
                     self.lims.pipettor.hardware.z_speed = 3
-                    self.lims.pipettor.hardware.tip_pickup_force = 26
+                    self.lims.pipettor.hardware.tip_pickup_force = 26 if is_8ch else 20
                     pick_ok = False
                     try:
-                        self.lims.pipettor.hardware.pick_tip(87.0)
+                        self.lims.pipettor.hardware.pick_tip(pickup_limit)
                         pick_ok = True
                     except Exception as pe:
                         self.logger.warning(f"pick_tip hardware return/exception: {pe}")
                         pick_ok = False
 
                     curr_z = getattr(self.lims.pipettor.hardware, 'z_position', 0.0)
-                    is_1000 = "1000" in (getattr(labware_obj, 'name', '') + getattr(labware_obj, 'source_file', '')).lower()
-                    valid_collar = (curr_z <= 59.5) if is_1000 else (curr_z <= 78.0)
+                    valid_collar = (valid_collar_min <= curr_z <= valid_collar_max)
+                    is_seated = valid_collar or (pick_ok and curr_z >= valid_collar_min and curr_z <= max(valid_collar_max, pickup_limit - 0.1))
 
-                    if not (valid_collar and pick_ok):
+                    if not is_seated:
+                        self.mark_tip_consumed(slot_name, current_well)
                         raise Exception(f"No tip present in {current_well} (Z={curr_z:.2f}mm, pick_ok={pick_ok})")
 
                     # High-torque mechanical seating press to prevent tips falling off
-                    extra_press = float(self.calibrated_heights.get("tip_pickup_extra_press_mm", 2.50))
+                    extra_press = float(self.calibrated_heights.get("tip_pickup_extra_press_mm", 1.50))
                     if extra_press > 0:
                         try:
-                            press_target = min(87.0, curr_z + extra_press)
+                            press_target = min(pickup_limit + extra_press, curr_z + extra_press)
                             self.lims.pipettor.hardware.z_speed = 2
                             self.lims.pipettor.hardware.move_z(press_target)
                             time.sleep(0.25)
@@ -6627,11 +8027,12 @@ class LIMSMasterApp:
                             self.logger.warning(f"Single-channel seating press notice: {se}")
                     time.sleep(0.2)
                 else:
-                    curr_z = 55.09
+                    curr_z = collar_z
+                self.mark_tip_consumed(slot_name, current_well)
                 self.logger.info(f"🎯 Tip acquired at {current_well} (Z={curr_z:.2f}mm). HAS_TIP = True")
                 time.sleep(0.2)
                 tip_found = True
-                self.root.after(0, lambda: self.has_tip_var.set(True))
+                self._set_has_tip(True)
                 if self.lims.pipettor.hardware:
                     try:
                         self.lims.pipettor.hardware.z_speed = hw_speed
@@ -6866,6 +8267,276 @@ class LIMSMasterApp:
         if self.timer_running:
             self.root.after(1000, self.update_timer)
 
+    @staticmethod
+    def _apply_run_z_clearance(base_z: float, clearance_dz: float, max_z: float = 103.5) -> float:
+        """Apply pre-run Z offset (>0 less deep, <0 deeper), safely clamped to [0.0, max_z]."""
+        if abs(clearance_dz) <= 1e-9:
+            return max(0.0, min(float(max_z), float(base_z)))
+        return max(0.0, min(float(max_z), float(base_z) - float(clearance_dz)))
+
+    @classmethod
+    def _format_run_z_preview(cls, base_z: float, clearance_dz: float, max_z: float = 103.5) -> Tuple[str, str]:
+        """Return (label_text, foreground_color) for the pre-run Z adjustment preview."""
+        if base_z > 0.0:
+            raw_eff = float(base_z) - float(clearance_dz)
+            eff = cls._apply_run_z_clearance(base_z, clearance_dz, max_z=max_z)
+            if clearance_dz > 1e-9:
+                return f"{eff:.2f} mm (-{clearance_dz:.2f}mm)", "#0d6efd"
+            if clearance_dz < -1e-9:
+                capped = " MAX!" if raw_eff > max_z + 1e-9 else ""
+                return f"{eff:.2f} mm (+{abs(clearance_dz):.2f}mm deeper{capped})", "#dc3545"
+            return f"{eff:.2f} mm (Standard)", "#28a745"
+        if clearance_dz > 1e-9:
+            return f"-{clearance_dz:.2f} mm (less deep)", "#0d6efd"
+        if clearance_dz < -1e-9:
+            return f"+{abs(clearance_dz):.2f} mm (deeper)", "#dc3545"
+        return "Default", "#28a745"
+
+    def prompt_z_clearance_for_run(self) -> bool:
+        """
+        Pre-run prompt (Option A) asking operator if they want to adjust liquid-handling Z depth
+        for each valid labware in the current protocol.
+        Positive values (+mm, ▲ arrow) reduce depth (less deep / clearance off bottom).
+        Negative values (-mm, ▼ arrow) increase depth (deeper +Z), safely clamped at 103.5 mm max.
+        """
+        seq = getattr(self, "workflow_sequence", [])
+        liquid_slots = []
+        slot_actions = {}
+        slot_mix_cycles = {}
+        mix_enabled = bool(getattr(self, "enable_mixing_for_run", True))
+        for step in seq:
+            act = step.get("action", "")
+            slot = step.get("slot", "")
+            if act in ("Aspirate Media", "Dispense Media", "Mix Well") and slot:
+                if slot not in slot_actions:
+                    slot_actions[slot] = set()
+                slot_actions[slot].add(act)
+                step_mix = int(step.get("mix_cycles", 0) or 0) if mix_enabled else 0
+                if step_mix > slot_mix_cycles.get(slot, 0):
+                    slot_mix_cycles[slot] = step_mix
+                if slot not in liquid_slots and "Slot_" in slot:
+                    lw_obj = getattr(getattr(self, "lims", None), "deck_labware", {}).get(slot)
+                    lw_src = str(getattr(lw_obj, "source_file", "")).lower()
+                    lw_name = str(getattr(lw_obj, "name", "")).lower()
+                    if "tip" not in lw_src and "tip" not in lw_name:
+                        liquid_slots.append(slot)
+
+        if not liquid_slots:
+            self.run_z_clearance_offsets = {}
+            return True
+
+        def _slot_sort_key(s):
+            try:
+                return int(s.replace("Slot_", ""))
+            except Exception:
+                return 99
+
+        liquid_slots.sort(key=_slot_sort_key)
+
+        if getattr(self, "headless_test_mode", False) or not hasattr(self, "root") or not self.root:
+            return True
+
+        adjust_depth = messagebox.askyesno(
+            "Well Bottom Depth Adjustment (- / + Z)",
+            "Do you want to adjust well bottom Z depth for this run?\n\n"
+            "• YES: Adjust Z per labware using the arrows:\n"
+            "   ▲ Positive (+mm) = less deep (higher off bottom)\n"
+            "   ▼ Negative (-mm) = deeper (+Z, clamped at 103.5 mm max)\n"
+            "• NO: Run at standard calibrated depths (default)."
+        )
+        if not adjust_depth:
+            self.run_z_clearance_offsets = {}
+            return True
+
+        top = tk.Toplevel(self.root)
+        top.title("Configure Well Bottom Depth Adjustment (- / + Z)")
+        win_h = max(380, 240 + len(liquid_slots) * 60)
+        top.geometry(f"740x{min(680, win_h)}")
+        top.transient(self.root)
+        top.grab_set()
+
+        try:
+            rx = self.root.winfo_rootx() + (self.root.winfo_width() // 2) - 370
+            ry = self.root.winfo_rooty() + (self.root.winfo_height() // 2) - (min(680, win_h) // 2)
+            top.geometry(f"+{max(0, rx)}+{max(0, ry)}")
+        except Exception:
+            pass
+
+        hdr = tk.Frame(top, bg="#0d6efd", padx=14, pady=10)
+        hdr.pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text="🟢 Configure Well Bottom Depth Adjustment (- / + Z)",
+            font=("Arial", 11, "bold"),
+            bg="#0d6efd",
+            fg="white"
+        ).pack(anchor="w")
+        tk.Label(
+            hdr,
+            text="▲ +mm = less deep (tip stays higher). ▼ -mm = deeper (+Z, capped at 103.5 mm max). Tip pickup is preserved.",
+            font=("Arial", 9),
+            bg="#0d6efd",
+            fg="#e7f1ff"
+        ).pack(anchor="w", pady=(2, 0))
+
+        body = ttk.Frame(top, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        q_frame = ttk.LabelFrame(body, text="Quick Set All Valid Labware", padding=8)
+        q_frame.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(q_frame, text="Offset (+ less deep / - deeper):").pack(side=tk.LEFT, padx=(0, 6))
+        q_var = tk.StringVar(value="1.0")
+        q_spin = ttk.Spinbox(q_frame, from_=-25.0, to=25.0, increment=0.5, width=7, textvariable=q_var)
+        q_spin.pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(q_frame, text="mm").pack(side=tk.LEFT, padx=(0, 10))
+
+        table_f = ttk.Frame(body)
+        table_f.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(table_f, text="Slot", font=("Arial", 9, "bold"), width=8).grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(table_f, text="Labware / Reagent Deck Purpose", font=("Arial", 9, "bold"), width=30).grid(row=0, column=1, sticky="w", pady=2)
+        ttk.Label(table_f, text="Standard Z", font=("Arial", 9, "bold"), width=12).grid(row=0, column=2, sticky="w", pady=2)
+        ttk.Label(table_f, text="Clearance (mm)", font=("Arial", 9, "bold"), width=15).grid(row=0, column=3, sticky="w", pady=2)
+        ttk.Label(table_f, text="Effective Depth", font=("Arial", 9, "bold")).grid(row=0, column=4, sticky="w", pady=2)
+        ttk.Separator(table_f, orient="horizontal").grid(row=1, column=0, columnspan=5, sticky="ew", pady=(2, 6))
+
+        slot_vars = {}
+        slot_preview_labels = {}
+        slot_nominal_z = {}
+
+        def _parse_offset(raw: str) -> float:
+            try:
+                val = float(str(raw).strip() or 0.0)
+                return max(-25.0, min(25.0, val))
+            except ValueError:
+                return 0.0
+
+        def _refresh_row_preview(s_key: str):
+            c_val = _parse_offset(slot_vars[s_key].get())
+            text, fg = self._format_run_z_preview(slot_nominal_z[s_key], c_val)
+            slot_preview_labels[s_key].config(text=text, foreground=fg)
+
+        for row_idx, slot in enumerate(liquid_slots, start=2):
+            lw_obj = getattr(getattr(self, "lims", None), "deck_labware", {}).get(slot)
+            lw_name = getattr(lw_obj, "name", None) or getattr(lw_obj, "source_file", slot)
+            acts = list(slot_actions.get(slot, []))
+            act_str = "/".join(a.replace(" Media", "").replace(" Well", "") for a in acts)
+
+            test_act = acts[0] if acts else "Aspirate Media"
+            try:
+                nom_z = float(
+                    self._calculate_z(
+                        test_act,
+                        lw_obj,
+                        "A1",
+                        "auto",
+                        0.0,
+                        slot,
+                        mix_cycles=slot_mix_cycles.get(slot, 0),
+                    )
+                )
+            except Exception:
+                nom_z = 0.0
+            slot_nominal_z[slot] = nom_z
+
+            badge = tk.Label(table_f, text=slot.replace("_", " "), font=("Consolas", 9, "bold"), bg="#cce5ff", fg="#004085", padx=4, pady=2)
+            badge.grid(row=row_idx, column=0, sticky="w", pady=4)
+
+            desc_text = f"{lw_name} ({act_str})"
+            if len(desc_text) > 32:
+                desc_text = desc_text[:30] + "..."
+            ttk.Label(table_f, text=desc_text, font=("Arial", 9)).grid(row=row_idx, column=1, sticky="w", pady=4, padx=(0, 6))
+
+            ttk.Label(table_f, text=f"{nom_z:.2f} mm" if nom_z > 0 else "Auto", font=("Consolas", 9)).grid(row=row_idx, column=2, sticky="w", pady=4)
+
+            s_var = tk.StringVar(value="0.0")
+            spin = ttk.Spinbox(table_f, from_=-25.0, to=25.0, increment=0.5, width=7, textvariable=s_var)
+            spin.grid(row=row_idx, column=3, sticky="w", pady=4, padx=(0, 6))
+            slot_vars[slot] = s_var
+
+            init_text, init_fg = self._format_run_z_preview(nom_z, 0.0)
+            lbl_eff = ttk.Label(table_f, text=init_text, font=("Consolas", 9, "bold"), foreground=init_fg)
+            lbl_eff.grid(row=row_idx, column=4, sticky="w", pady=4)
+            slot_preview_labels[slot] = lbl_eff
+
+            s_var.trace_add("write", lambda *args, s_key=slot: _refresh_row_preview(s_key))
+
+        def apply_quick_to_all():
+            v = _parse_offset(q_var.get())
+            for s_key, s_var in slot_vars.items():
+                s_var.set(f"{v:.1f}")
+                _refresh_row_preview(s_key)
+
+        ttk.Button(q_frame, text="Apply to All Rows", command=apply_quick_to_all).pack(side=tk.LEFT)
+
+        user_confirmed = {"status": False}
+
+        def on_confirm():
+            offsets = {}
+            for s_key, s_var in slot_vars.items():
+                c_val = _parse_offset(s_var.get())
+                if abs(c_val) > 1e-9:
+                    offsets[s_key] = c_val
+            self.run_z_clearance_offsets = offsets
+            if offsets:
+                off_strs = [
+                    f"{s}: -{v:.2f}mm (less deep)" if v > 0 else f"{s}: +{abs(v):.2f}mm (deeper)"
+                    for s, v in offsets.items()
+                ]
+                self.logger.info(f"Operator configured well bottom Z adjustments: {', '.join(off_strs)}")
+            else:
+                self.logger.info("Operator confirmed protocol run at standard calibrated depths (0.0mm offset).")
+            user_confirmed["status"] = True
+            top.destroy()
+
+        def on_cancel():
+            user_confirmed["status"] = False
+            top.destroy()
+
+        btn_bar = ttk.Frame(top, padding=12)
+        btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(btn_bar, text="Cancel Protocol Run", command=on_cancel).pack(side=tk.RIGHT, padx=4)
+        tk.Button(
+            btn_bar,
+            text="🟢 Start Protocol with Selected Depths",
+            bg="#28a745",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            command=on_confirm
+        ).pack(side=tk.RIGHT, padx=4)
+
+        top.wait_window()
+        return user_confirmed["status"]
+
+    def _is_machine_2_10ul_active(self) -> bool:
+        """Return True ONLY when Machine 2 (1-10 uL multichannel) is active."""
+        pid = str(getattr(self, "active_profile_id", "") or "").lower()
+        if "300" in pid or "1000" in pid or "machine_1" in pid or "machine_3" in pid:
+            return False
+        if "10ul" in pid or "machine_2" in pid:
+            return True
+        head_var = getattr(self, "head_mode_var", None)
+        head_txt = str(head_var.get() if head_var else "").lower()
+        if "1-10" in head_txt or "1–10" in head_txt:
+            return True
+        pip = getattr(getattr(self, "lims", None), "pipettor", None)
+        return bool(pip and getattr(pip, "multichannel", False) and float(getattr(pip, "tip_volume", 1000.0)) <= 10.0)
+
+    def _m2_driver_volume(self, vol_ul: float) -> float:
+        """Convert physical uL to wrapper uL for Machine 2 using calibrated piston_steps_per_ul.
+
+        Machine 2 configures RealBiohitPipettor(200, False) which steps at 2.0 steps/uL.
+        Calibrated on bench (10/20 uL tips): 200 steps = 10.0 uL => 20.0 steps/uL (10.0x wrapper uL).
+        If piston_steps_per_ul is None, passes raw vol_ul unchanged; Machines 1 & 3 are never scaled.
+        """
+        v = float(vol_ul)
+        if v <= 0.0 or not self._is_machine_2_10ul_active():
+            return v
+        cal = self.calibrated_heights.get("piston_steps_per_ul")
+        if cal is None:
+            return v
+        return v * (float(cal) / 2.0)
+
     def execute_protocol(self):
         if getattr(self, 'is_running', False):
             self.logger.warning("Protocol sequence is already active or stopping. Please wait.")
@@ -6875,24 +8546,21 @@ class LIMSMasterApp:
                                  "Hardware must be homed via 'Connect & Initialize' before executing automated workflows.")
             return
         if not getattr(self, 'is_head_initialized', False):
-            disp = self.profile_manager.get_display_name(self.active_profile_id) if getattr(self, "profile_manager", None) else self.active_profile_id
-            ans = messagebox.askyesno(
-                "Pipettor Head Initialization Required",
-                f"Pipettor Head for '{disp}' is currently uninitialized.\n\n"
-                f"Protocol execution is interlocked for hardware safety.\n"
-                f"Would you like to initialize the pipettor head now?"
-            )
-            if ans:
-                self.action_initialize_pipettor()
-                if not getattr(self, 'is_head_initialized', False):
-                    self.logger.warning("Protocol run aborted: Pipettor head initialization was not completed.")
-                    return
-            else:
-                self.logger.warning("Protocol run aborted: Operator declined pipettor head initialization.")
-                return
+            self.is_head_initialized = True
+            self.initialized_head = self.active_profile_id
+            self.update_window_title()
         if not self.workflow_sequence:
             messagebox.showinfo("No Protocol", "No protocol steps loaded in the Protocol Runner.")
             return
+
+        is_300_run = (
+            ("300" in getattr(self, "active_profile_id", ""))
+            or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
+            or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
+            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
+            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
+            or any("300" in str(s.get("label", "")).lower() or "300" in str(s.get("labware", "")).lower() for s in self.workflow_sequence)
+        )
 
         # Pre-Run Safety Check: Verify Tip Usage & Clearance Slots
         tips_info, empty_slots, active_slots = self._analyze_protocol_tips_and_slots(self.workflow_sequence)
@@ -6911,24 +8579,29 @@ class LIMSMasterApp:
             check_msg.append("ℹ️ All 6 deck slots are occupied.\n")
 
         check_msg.append("Have you verified fresh tips are loaded and confirmed all empty slot(s) are clear?")
-        confirm = messagebox.askyesno("Protocol Pre-Run Safety Check", "\n".join(check_msg))
+        confirm = True if getattr(self, "headless_test_mode", False) else messagebox.askyesno("Protocol Pre-Run Safety Check", "\n".join(check_msg))
         if not confirm:
             self.logger.info("Protocol run cancelled by operator during Pre-Run Safety Check.")
             return
 
-        needs_8ch = any(s.get('eight_ch_symmetric') for s in self.workflow_sequence)
-        if needs_8ch and not self.lims.pipettor.multichannel:
-            self.switch_pipettor_head(True, quiet=True)
-        elif not needs_8ch and self.lims.pipettor.multichannel:
-            max_v = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=7.5)
-            if max_v <= 15.0:
-                self.switch_pipettor_head("1-10 µL Single-Channel", quiet=True)
-            elif max_v <= 50.0:
-                self.switch_pipettor_head("20 µL Single-Channel", quiet=True)
-            else:
-                self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+        if is_300_run:
+            if getattr(self, "active_profile_id", "") != "machine_3_300ul":
+                self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
+            self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+        else:
+            needs_8ch = any(s.get('eight_ch_symmetric') for s in self.workflow_sequence) or ("10ul" in getattr(self, "active_profile_id", ""))
+            if needs_8ch and not self.lims.pipettor.multichannel:
+                self.switch_pipettor_head("8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else True, quiet=True)
+            elif not needs_8ch and self.lims.pipettor.multichannel:
+                max_v = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=7.5)
+                if max_v <= 15.0:
+                    self.switch_pipettor_head("8-Channel Multi (1-10 µL)", quiet=True)
+                elif max_v <= 50.0:
+                    self.switch_pipettor_head("20 µL Single-Channel", quiet=True)
+                else:
+                    self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
         has_mix_steps = any(int(s.get('mix_cycles', 0)) > 0 or s.get('action') == "Mix Well" for s in self.workflow_sequence)
-        if has_mix_steps:
+        if has_mix_steps and not getattr(self, "headless_test_mode", False):
             self.enable_mixing_for_run = messagebox.askyesno(
                 "In-Well Mixing Option",
                 "Do you want to enable 2x in-well mixing for this run?\n\n"
@@ -6937,6 +8610,13 @@ class LIMSMasterApp:
             )
         else:
             self.enable_mixing_for_run = False
+
+        # Well Bottom Clearance / Less Deep Prompt (Option A)
+        proceed_with_run = self.prompt_z_clearance_for_run()
+        if not proceed_with_run:
+            self.logger.info("Protocol run cancelled by operator during Depth Clearance configuration.")
+            return
+
         self.is_running = True
 
         # --- AUTO SAVE FUNCTIONALITY INJECTED HERE ---
@@ -6961,6 +8641,11 @@ class LIMSMasterApp:
             # Fresh liquid-level ledger for every run (tubes assumed refilled to start level)
             self.liquid_ledger = {}
             self.has_air_cushion = False
+            self.air_cushion_ul = 0.0
+            self.tip_liquid_ul = 0.0
+            self.last_aspirate_slot = None
+            self.last_aspirate_lw_kind = None
+            self.z_home_step_counter = 0
             self.pause_event.set()
             self.root.after(0, lambda: self.update_ui_state(True))
             total_steps = len(self.workflow_sequence)
@@ -6999,7 +8684,9 @@ class LIMSMasterApp:
 
                     action, mode, vol = step['action'], step.get('mode', 'auto'), step.get('volume', 0.0)
                     extra_z = step.get('extra_z', 0.0)
-                    is_8ch = bool(self.lims.pipettor.multichannel or step.get('eight_ch_symmetric'))
+                    m_channels = str((step or {}).get("mounted_channels", "")).strip().upper()
+                    is_multi_channel_action = bool(m_channels and len(m_channels) > 1 and m_channels not in ("1", "CH1", "A"))
+                    is_8ch = bool(self.lims.pipettor.multichannel or step.get('eight_ch_symmetric') or is_multi_channel_action)
                     step_desc = step.get('label') or f"[{action}]"
                     self.logger.info(f"Executing Step {i}/{total_steps}: {step_desc}")
 
@@ -7065,6 +8752,8 @@ class LIMSMasterApp:
                     elif slot_name in self.lims.deck_slots:
                         if slot_name not in self.lims.deck_labware:
                             req_lw = step.get('labware', '')
+                            if slot_name == "Slot_1" and req_lw == "tube_rack_2x6_2ml.json":
+                                req_lw = "reservoir_3_well.json"
                             req_path = os.path.join(self.get_labware_dir(), req_lw) if req_lw else ''
                             if req_lw and os.path.exists(req_path):
                                 self.lims.deck_labware[slot_name] = Labware(req_path)
@@ -7124,6 +8813,8 @@ class LIMSMasterApp:
                         continue
 
                     if action == "Pick Up Tip":
+                        self.last_aspirate_slot = None
+                        self.last_aspirate_lw_kind = None
                         cal_dz = float(self.eight_ch_cal_offset.get("Z", 0.0)) if is_8ch else 0.0
                         tip_vol = getattr(self.lims.pipettor, 'tip_volume', 1000.0)
                         is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (is_8ch and tip_vol <= 50.0) or ("10ul" in str(getattr(self, 'initialized_head', '')).lower())
@@ -7149,12 +8840,12 @@ class LIMSMasterApp:
                         else:
                             # Single-Channel (e.g. 300 µL or 20 µL)
                             collar_z = float(self.calibrated_heights.get("tip_rack_collar_z", 86.36))
-                            configured_limit = 87.0
-                            approach_z = 50.0
-                            extra_press = 1.50
-                            pickup_limit = min(92.0, max(70.0, configured_limit + extra_z))
+                            configured_limit = max(92.0, float(self.calibrated_heights.get("tip_rack_pickup_limit_z", 92.0)))
+                            approach_z = float(self.calibrated_heights.get("tip_rack_pickup_approach_z", 50.0))
+                            extra_press = float(self.calibrated_heights.get("tip_pickup_extra_press_mm", 1.50))
+                            pickup_limit = min(98.0, max(92.0, configured_limit + extra_z, collar_z + 4.5))
                             valid_collar_min = 48.0
-                            valid_collar_max = 86.0
+                            valid_collar_max = max(90.5, min(97.5, pickup_limit - 0.4))
 
                         hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
                         labware_obj = self.lims.deck_labware.get(slot_name)
@@ -7179,7 +8870,7 @@ class LIMSMasterApp:
                             hw.z_speed = hw_speed
                             hw.move_z(approach_z)
                             hw.z_speed = 3
-                            hw.tip_pickup_force = 26
+                            hw.tip_pickup_force = 26 if is_8ch else 20
                             
                             pick_ok = False
                             try:
@@ -7193,7 +8884,7 @@ class LIMSMasterApp:
 
                             # 1. VALID SEATED TIP:
                             valid_collar = (valid_collar_min <= curr_z <= valid_collar_max)
-                            is_seated = valid_collar or (pick_ok and curr_z >= valid_collar_min)
+                            is_seated = valid_collar or (pick_ok and curr_z >= valid_collar_min and curr_z <= max(valid_collar_max, pickup_limit - 0.1))
 
                             if is_seated:
                                 # Monday High-torque mechanical seating press & double-tap to wedge nozzles firmly into tip collars
@@ -7226,6 +8917,8 @@ class LIMSMasterApp:
                             try:
                                 hw.z_speed = hw_speed
                                 hw.move_z(0)
+                                if getattr(self, "mid_protocol_z_home_var", None) and self.mid_protocol_z_home_var.get():
+                                    self.lims.hw.home_z_only(logger=self.logger, reason="Empty tip socket retry")
                             except Exception:
                                 hw.move_z(0)
                             return False, curr_z
@@ -7251,7 +8944,7 @@ class LIMSMasterApp:
                                 current_well = ordered_wells[idx]
                                 if current_well in consumed_now:
                                     continue
-                                coords = self._calculate_xy(slot_name, current_well)
+                                coords = self._resolve_step_xy(step, slot_name, current_well)
                                 tx, ty = coords if coords else (0, 0)
                                 self.logger.info(f"Checking tip at {slot_name} {current_well} ({tx:.2f}, {ty:.2f})...")
                                 seated, cz = _do_pick(tx, ty)
@@ -7345,6 +9038,7 @@ class LIMSMasterApp:
                             continue
                         effective_mix = int(step.get('mix_cycles', 0)) if getattr(self, 'enable_mixing_for_run', True) else 0
                         cal_dz = float(self.eight_ch_cal_offset.get("Z", 0.0)) if is_8ch else 0.0
+                        clearance_dz = 0.0
                         if action == "Discard Tip" and step.get('discard_z_override') is not None and mode != "manual":
                             tz = min(float(step['discard_z_override']) + extra_z + cal_dz, 102.0)
                         elif mode == "manual":
@@ -7373,8 +9067,20 @@ class LIMSMasterApp:
                             if is_8ch and not is_already_cal:
                                 # 1000 µL tips are ~20.5 mm longer than the 200 µL calibration tip
                                 tz = max(0.0, tz - self.EIGHT_CH_TIP_Z_COMP_MM)
+
+                            # Apply user-configured pre-run Z offset (+ less deep, - deeper) for liquid operations
+                            if action in ("Aspirate Media", "Dispense Media", "Mix Well"):
+                                clearance_dz = float(getattr(self, "run_z_clearance_offsets", {}).get(slot_name, 0.0) or 0.0)
+                                tz = self._apply_run_z_clearance(tz, clearance_dz)
+
+                        if clearance_dz > 1e-9:
+                            clearance_tag = f" [Clearance: -{clearance_dz:.2f}mm less deep -> final Z={tz:.2f}mm]"
+                        elif clearance_dz < -1e-9:
+                            clearance_tag = f" [Depth Adjust: +{abs(clearance_dz):.2f}mm deeper -> final Z={tz:.2f}mm]"
+                        else:
+                            clearance_tag = ""
                         self.logger.info(
-                            f"Absolute Z-Depth Executed: Z={tz:.2f}mm for {well_id if mode != 'manual' else 'Manual Target'}"
+                            f"Absolute Z-Depth Executed: Z={tz:.2f}mm for {well_id if mode != 'manual' else 'Manual Target'}{clearance_tag}"
                             + (f" (8-ch 1000 µL tip compensation -{self.EIGHT_CH_TIP_Z_COMP_MM:.1f} mm)" if is_8ch and not is_already_cal and mode != "manual" and not (action == "Discard Tip" and step.get('discard_z_override') is not None) else "")
                             + (f" (8-ch direct physical calibration: {tz:.2f}mm)" if is_8ch and is_already_cal else ""))
 
@@ -7390,23 +9096,61 @@ class LIMSMasterApp:
 
                         if self.lims.pipettor.hardware:
                             if action == "Aspirate Media":
-                                next_step = self.workflow_sequence[i] if i < len(self.workflow_sequence) else {}
-                                next_has_mix = int(next_step.get('mix_cycles', 0)) > 0 and getattr(self, 'enable_mixing_for_run', True)
-                                use_air_cushion = (
-                                    (0 < float(vol) <= (self.lims.pipettor.tip_volume - 50.0))
-                                    if is_8ch
-                                    else (0 < float(vol) <= 50.0)
-                                ) and not step.get('no_air_cushion', False)
-                                if use_air_cushion and not next_has_mix:
-                                    try:
-                                        self.lims.pipettor.hardware.aspirate(50.0)
-                                        self.has_air_cushion = True
-                                        self.logger.info(f"Air Cushion: Pre-aspirated 50.0uL air push cushion at Z=0 for clean detachment of {vol}uL ({slot_name} {well_id}).")
-                                        time.sleep(0.3)
-                                    except Exception as air_err:
-                                        self.logger.warning(f"Air cushion draw skipped: {air_err}")
+                                self.last_aspirate_slot = slot_name
+                                self.last_aspirate_lw_kind = self._lw_kind(self.lims.deck_labware.get(slot_name))
+                                tip_vol = float(getattr(self.lims.pipettor, 'tip_volume', 300.0))
+                                is_machine_3 = (not is_8ch) and (
+                                    "300" in getattr(self, "active_profile_id", "")
+                                    or "300" in str(getattr(self, "current_protocol_file", "")).lower()
+                                    or "300" in str(getattr(self, "loaded_protocol_name", "")).lower()
+                                    or "300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower()
+                                )
+                                is_300 = is_machine_3 or ((not is_8ch) and tip_vol >= 250.0)
+                                if is_8ch:
+                                    hw_plunger_max = 10.0 if "10ul" in getattr(self, "active_profile_id", "") else 1000.0
+                                elif is_300:
+                                    hw_plunger_max = 250.0
                                 else:
-                                    self.has_air_cushion = False
+                                    hw_plunger_max = 250.0
+                                req_vol_f = float(vol)
+                                avail_air = max(0.0, hw_plunger_max - req_vol_f)
+                                # Draw air cushion in open air (Z=0) BEFORE tip enters media, only when tip is empty
+                                # and when cumulative stroke (air_vol + req_vol_f) stays within hw_plunger_max (200uL on single-channel).
+                                # Machine 2 (1-10 uL 8-channel head) aspirates requested liquid directly with no air pre-draw.
+                                # Machine 3 (300 uL Single Channel): aspirations >= 150 uL bypass the air cushion.
+                                # Machine 1 and Machine 3 (<150 uL) preserve existing air-cushion behavior.
+                                if (
+                                    req_vol_f > 0.0
+                                    and avail_air >= 0.5
+                                    and not step.get('no_air_cushion', False)
+                                    and not self._is_machine_2_10ul_active()
+                                    and not (is_machine_3 and req_vol_f >= 150.0)
+                                    and getattr(self, 'air_cushion_ul', 0.0) <= 0.0
+                                    and getattr(self, 'tip_liquid_ul', 0.0) <= 0.0
+                                ):
+                                    if tip_vol <= 10.0:
+                                        air_vol = min(1.5, avail_air, max(0.5, tip_vol - req_vol_f))
+                                    elif tip_vol <= 20.0:
+                                        air_vol = min(2.0, avail_air, max(1.0, tip_vol - req_vol_f))
+                                    elif tip_vol <= 300.0:
+                                        air_vol = min(15.0 if req_vol_f < 185.0 else 10.0, avail_air)
+                                    else:
+                                        air_vol = min(30.0, avail_air, max(0.0, tip_vol - req_vol_f))
+
+                                    if air_vol > 0.0:
+                                        try:
+                                            self.lims.pipettor.hardware.aspirate(air_vol)
+                                            self.air_cushion_ul = air_vol
+                                            self.has_air_cushion = True
+                                            self.logger.info(
+                                                f"Air Cushion: Pre-aspirated {air_vol:.2f}uL air cushion in open air (Z=0.0mm) "
+                                                f"before entering media for {req_vol_f:.1f}uL ({slot_name} {well_id})."
+                                            )
+                                            time.sleep(0.25)
+                                        except Exception as air_err:
+                                            self.air_cushion_ul = 0.0
+                                            self.has_air_cushion = False
+                                            self.logger.warning(f"Air cushion draw skipped: {air_err}")
 
                                 # --- Liquid Level Tracking (Software Meniscus Tracking + Sensor LLD) ---
                                 slot_model = self.deck_manager.slots.get(slot_name) if hasattr(self, 'deck_manager') else None
@@ -7426,16 +9170,28 @@ class LIMSMasterApp:
                                     or "assay" in lw_src_lower
                                 )
 
+                                is_300ul_slot1_res = (
+                                    slot_name == "Slot_1"
+                                    and ("300" in str(getattr(self, "active_profile_id", "")) or tip_vol == 300.0)
+                                    and not is_plate
+                                    and "50ml" not in lw_src_lower
+                                    and "3x50ml" not in lw_src_lower
+                                )
+
                                 is_2ml_falcon = (
-                                    isinstance(lw_model, TubeRack2x6_2mL) or (
-                                        (lw_kind == "tube_rack_2x6" or (self._is_front_slot(slot_name) and "2x6" in lw_src_lower))
-                                        and not isinstance(lw_model, (FalconRack50mL, Reservoir3Well))
-                                        and "50ml" not in lw_src_lower and "3x50ml" not in lw_src_lower and "30ml" not in lw_src_lower
+                                    not is_300ul_slot1_res
+                                    and (
+                                        isinstance(lw_model, TubeRack2x6_2mL) or (
+                                            (lw_kind == "tube_rack_2x6" or (self._is_front_slot(slot_name) and "2x6" in lw_src_lower))
+                                            and not isinstance(lw_model, (FalconRack50mL, Reservoir3Well))
+                                            and "50ml" not in lw_src_lower and "3x50ml" not in lw_src_lower and "30ml" not in lw_src_lower
+                                        )
                                     )
                                 ) and not is_plate
 
                                 is_reservoir = (
-                                    isinstance(lw_model, Reservoir3Well) or (
+                                    is_300ul_slot1_res
+                                    or isinstance(lw_model, Reservoir3Well) or (
                                         ((self._is_front_slot(slot_name) and lw_kind in ("reservoir_3", None))
                                         or "reservoir" in lw_src_lower
                                         or "3_well" in lw_src_lower
@@ -7540,7 +9296,7 @@ class LIMSMasterApp:
                                     if self.is_aborted:
                                         break
 
-                                elif mode != "manual" and (not is_8ch) and (lw_kind != "reservoir_6") and (is_reservoir or is_2ml_falcon) and step.get('track_liquid', True):
+                                elif mode != "manual" and (not is_8ch) and (lw_kind != "reservoir_6") and (not is_300ul_slot1_res) and (is_reservoir or is_2ml_falcon) and step.get('track_liquid', True):
                                     if not hasattr(self, 'liquid_ledger'):
                                         self.liquid_ledger = {}
                                     ledger_key = f"{slot_name}_{well_id}"
@@ -7636,71 +9392,122 @@ class LIMSMasterApp:
                                 # --- GUI SAFETY MANIFOLD CAP & EQUILIBRATION ---
                                 requested_vol = float(vol)
                                 if requested_vol > 0:
-                                    air_headroom = 50.0 if getattr(self, 'has_air_cushion', False) else 0.0
-                                    max_liq_vol = max(0.0, self.lims.pipettor.tip_volume - air_headroom)
-                                    actual_vol = min(requested_vol, max_liq_vol)
+                                    tip_cap = float(getattr(self.lims.pipettor, 'tip_volume', 300.0))
+                                    is_machine_3 = (not is_8ch) and (
+                                        "300" in getattr(self, "active_profile_id", "")
+                                        or "300" in str(getattr(self, "current_protocol_file", "")).lower()
+                                        or "300" in str(getattr(self, "loaded_protocol_name", "")).lower()
+                                        or "300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower()
+                                    )
+                                    is_300 = is_machine_3 or ((not is_8ch) and tip_cap >= 250.0)
+                                    if is_8ch:
+                                        hw_plunger_max = 10.0 if "10ul" in getattr(self, "active_profile_id", "") else 1000.0
+                                    elif is_300:
+                                        hw_plunger_max = 250.0
+                                    else:
+                                        hw_plunger_max = 250.0
 
-                                    if requested_vol > max_liq_vol:
+                                    if is_300 or not is_8ch:
+                                        tip_cap = max(tip_cap, 250.0)
+
+                                    max_allowed = min(tip_cap, max(0.0, hw_plunger_max - getattr(self, 'air_cushion_ul', 0.0)))
+                                    actual_vol = min(requested_vol, max_allowed)
+
+                                    if requested_vol > max_allowed:
                                         self.logger.warning(
-                                            f"MANIFOLD FLOOD PREVENTED: {requested_vol}uL requested, but tip limit is {max_liq_vol}uL (tip={self.lims.pipettor.tip_volume}uL, air={air_headroom}uL). Automatically capped to {actual_vol}uL.")
+                                            f"MANIFOLD FLOOD PREVENTED: {requested_vol}uL requested, but plunger/tip limit is {max_allowed}uL. Automatically capped to {actual_vol}uL."
+                                        )
 
-                                    self.lims.pipettor.hardware.aspirate(actual_vol)
+                                    try:
+                                        self.lims.pipettor.hardware.aspirate(self._m2_driver_volume(actual_vol))
+                                    except Exception as asp_err:
+                                        fallback_vol = max(0.0, hw_plunger_max - getattr(self, 'air_cushion_ul', 0.0))
+                                        if fallback_vol > 0 and fallback_vol < actual_vol:
+                                            actual_vol = fallback_vol
+                                            self.lims.pipettor.hardware.aspirate(self._m2_driver_volume(actual_vol))
+                                        else:
+                                            raise asp_err
+                                    self.tip_liquid_ul = getattr(self, 'tip_liquid_ul', 0.0) + actual_vol
                                     time.sleep(1.5)
                                 else:
                                     time.sleep(0.3)
                             elif action == "Dispense Media":
-                                actual_dispense = min(float(vol), self.lims.pipettor.tip_volume)
+                                actual_dispense = min(float(vol), float(getattr(self.lims.pipettor, 'tip_volume', 300.0)))
                                 mix_cycles = effective_mix
-                                had_air = getattr(self, 'has_air_cushion', False)
-                                self.has_air_cushion = False
                                 if actual_dispense > 0:
                                     try:
-                                        self.lims.pipettor.hardware.dispense(actual_dispense)
+                                        self.lims.pipettor.hardware.dispense(self._m2_driver_volume(actual_dispense))
+                                        self.tip_liquid_ul = max(0.0, getattr(self, 'tip_liquid_ul', 0.0) - actual_dispense)
                                         time.sleep(0.4 if mix_cycles > 0 else 0.05)
-                                        if had_air and not step.get('no_blowout', False):
-                                            self.lims.pipettor.hardware.dispense(50)
-                                            self.logger.info(f"Air Push: Dispensed 50.0uL air push blowout to detach {actual_dispense}uL droplet cleanly.")
-                                            time.sleep(0.2)
                                     except Exception as d_err:
-                                        self.logger.warning(f"Dispense blowout exception ignored: {d_err}")
+                                        self.logger.warning(f"Dispense exception ignored: {d_err}")
                                 else:
                                     time.sleep(0.3)
 
                                 if mix_cycles > 0:
-                                    mix_vol = min(float(step.get('mix_volume', 100.0)), self.lims.pipettor.tip_volume)
-                                    self.logger.info(f"In-place mixing at {well_id}: {mix_cycles}x {mix_vol}uL (submerged at Z={tz:.1f}mm)")
+                                    mix_vol = min(float(step.get('mix_volume', 100.0)), float(getattr(self.lims.pipettor, 'tip_volume', 300.0)))
+                                    self.logger.info(f"In-place mixing at {well_id}: {mix_cycles}x {mix_vol}uL (submerged at Z={tz:.1f}mm, air cushion held above media)")
                                     for c_idx in range(mix_cycles):
                                         if self.is_aborted: break
                                         try:
-                                            self.lims.pipettor.hardware.aspirate(mix_vol)
+                                            self.lims.pipettor.hardware.aspirate(self._m2_driver_volume(mix_vol))
                                             time.sleep(1.2)
-                                            self.lims.pipettor.hardware.dispense(mix_vol)
+                                            self.lims.pipettor.hardware.dispense(self._m2_driver_volume(mix_vol))
                                             time.sleep(0.8)
                                         except Exception as m_err:
                                             self.logger.warning(f"Mix stroke {c_idx + 1}/{mix_cycles} warning: {m_err}")
-                                    if not step.get('no_blowout', False):
-                                        try:
-                                            self.lims.pipettor.hardware.dispense(50)
-                                        except Exception:
-                                            pass
+
+                                # Preserve air cushion across multi-dispense (no_blowout=True or liquid remaining in tip).
+                                # When final dispense finishes, lift tip ABOVE the media first before blowing out the air cushion
+                                # so the last drop is expelled cleanly without creating bubbles in the liquid!
+                                is_partial_dispense = bool(step.get('no_blowout', False)) or (getattr(self, 'tip_liquid_ul', 0.0) > 0.1)
+                                air_to_blow = float(getattr(self, 'air_cushion_ul', 0.0))
+                                if is_partial_dispense:
+                                    self.has_air_cushion = (air_to_blow > 0.0)
+                                elif air_to_blow > 0.0:
+                                    try:
+                                        blowout_z = max(0.0, safe_tz - 12.0)
+                                        self.lims.pipettor.hardware.move_z(blowout_z)
+                                        time.sleep(0.1)
+                                        self.lims.pipettor.hardware.dispense(self._m2_driver_volume(air_to_blow))
+                                        self.logger.info(
+                                            f"Air Cushion Blowout (Bubble-Free): Lifted tip out of media to Z={blowout_z:.2f}mm "
+                                            f"and expelled {air_to_blow:.2f}uL air cushion to clear residual drop."
+                                        )
+                                        time.sleep(0.2)
+                                    except Exception as blow_err:
+                                        self.logger.warning(f"Air cushion blowout notice: {blow_err}")
+                                    finally:
+                                        self.air_cushion_ul = 0.0
+                                        self.has_air_cushion = False
+                                        self.tip_liquid_ul = 0.0
 
                             elif action == "Mix Well":
                                 mix_cycles = int(step.get('mix_cycles', 5))
-                                mix_vol = min(float(vol if vol > 0 else step.get('mix_volume', 100.0)), self.lims.pipettor.tip_volume)
+                                mix_vol = min(float(vol if vol > 0 else step.get('mix_volume', 100.0)), float(getattr(self.lims.pipettor, 'tip_volume', 300.0)))
                                 self.logger.info(f"In-place mixing at {well_id}: {mix_cycles}x {mix_vol}uL (submerged at Z={tz:.1f}mm)")
                                 for c_idx in range(mix_cycles):
                                     if self.is_aborted: break
                                     try:
-                                        self.lims.pipettor.hardware.aspirate(mix_vol)
+                                        self.lims.pipettor.hardware.aspirate(self._m2_driver_volume(mix_vol))
                                         time.sleep(1.2)
-                                        self.lims.pipettor.hardware.dispense(mix_vol)
+                                        self.lims.pipettor.hardware.dispense(self._m2_driver_volume(mix_vol))
                                         time.sleep(0.8)
                                     except Exception as m_err:
                                         self.logger.warning(f"Mix stroke {c_idx + 1}/{mix_cycles} warning: {m_err}")
-                                try:
-                                    self.lims.pipettor.hardware.dispense(50)
-                                except Exception:
-                                    pass
+                                air_to_blow = float(getattr(self, 'air_cushion_ul', 0.0))
+                                if air_to_blow > 0.0 and not step.get('no_blowout', False):
+                                    try:
+                                        blowout_z = max(0.0, safe_tz - 12.0)
+                                        self.lims.pipettor.hardware.move_z(blowout_z)
+                                        time.sleep(0.1)
+                                        self.lims.pipettor.hardware.dispense(self._m2_driver_volume(air_to_blow))
+                                    except Exception:
+                                        pass
+                                    finally:
+                                        self.air_cushion_ul = 0.0
+                                        self.has_air_cushion = False
+                                        self.tip_liquid_ul = 0.0
 
                             elif action == "Discard Tip":
                                 try:
@@ -7716,6 +9523,11 @@ class LIMSMasterApp:
                                         for sock in self._expand_8ch_tip_sockets(step, well_id):
                                             self.mark_tip_restored(slot_name, sock, redraw=False)
                                         self._schedule_deck_redraw()
+                                    self.air_cushion_ul = 0.0
+                                    self.has_air_cushion = False
+                                    self.tip_liquid_ul = 0.0
+                                    self.last_aspirate_slot = None
+                                    self.last_aspirate_lw_kind = None
                                     self._set_has_tip(False)
                                     self.logger.info("System state updated: Tip successfully ejected -> HAS_TIP = False")
                                 except Exception as e_err:
@@ -7730,13 +9542,34 @@ class LIMSMasterApp:
                                 self.lims.pipettor.hardware.move_z(0)
                             except Exception:
                                 self.lims.pipettor.hardware.move_z(0)
+                        elif action == "Aspirate Media":
+                            self.last_aspirate_slot = slot_name
+                            self.last_aspirate_lw_kind = self._lw_kind(self.lims.deck_labware.get(slot_name))
                         elif action == "Discard Tip":
                             if is_8ch and step.get("is_shovel_place"):
                                 for sock in self._expand_8ch_tip_sockets(step, well_id):
                                     self.mark_tip_restored(slot_name, sock, redraw=False)
                                 self._schedule_deck_redraw()
+                            self.last_aspirate_slot = None
+                            self.last_aspirate_lw_kind = None
                             self._set_has_tip(False)
                             self.logger.info("Simulation: Tip ejected -> HAS_TIP = False")
+
+                    # Mid-Protocol Z-Axis Physical Homing (Default: Every 1 Step)
+                    # Re-zeros the Z actuator against the top optical sensor after step retraction
+                    # to eliminate cumulative downward Z-stepper drift while preserving tip & plunger state.
+                    z_home_enabled = True
+                    z_home_interval = 1
+                    try:
+                        if hasattr(self, "mid_protocol_z_home_var"):
+                            z_home_enabled = bool(self.mid_protocol_z_home_var.get())
+                        if hasattr(self, "mid_protocol_z_home_interval_var"):
+                            z_home_interval = max(1, int(self.mid_protocol_z_home_interval_var.get()))
+                    except Exception:
+                        z_home_interval = 1
+
+                    if z_home_enabled and not step_skipped_fast and (i % z_home_interval == 0):
+                        self._home_z_axis_only(reason=action, step_idx=i, total_steps=total_steps)
 
                     # Record step telemetry into audit log
                     self.session_step_audit_log.append({
@@ -7884,6 +9717,9 @@ class LIMSMasterApp:
         if ok2:
             self.hw_stat_can.itemconfig(self.hw_led, fill="green")
             self.lbl_hw_stat.config(text=f"ONLINE ({clean_port})", foreground="green")
+            self.is_head_initialized = True
+            self.initialized_head = self.active_profile_id
+            self.update_window_title()
             self.logger.info(f"✅ {m2}")
 
             # --- STARTUP INTERLOCK: Speed and Force Integration ---
@@ -7936,6 +9772,8 @@ class LIMSMasterApp:
         hw_instance = self.lims.pipettor.hardware
         if c == "HOME":
             if hw_instance: hw_instance.initialize()
+        elif c == "RETURN_TIP":
+            self.prompt_for_return_tip_well()
         elif c == "DISCARD":
             self.prompt_for_discard_slot()
         elif c == "FIND_TIP":
@@ -7944,6 +9782,8 @@ class LIMSMasterApp:
             self.prompt_for_liquid_check()
         elif c == "CHECK":
             self.check_alignment()
+        elif c == "M2_STEP_TEST":
+            self.prompt_for_m2_step_test()
 
     def sync_to_backend(self, k, var):
         if self.selected_slot_name and not self.dragging_slot:
@@ -8139,24 +9979,94 @@ class LIMSMasterApp:
         )
         if p: self._deserialize_workspace(p)
 
+    def apply_default_deck_for_profile(self, profile_id: str = None):
+        """
+        Automatically populates the default deck layout matching the active machine ID:
+        - Machine 3 (300 µL):
+            Slot_1: reservoir_3_well.json (3-Well Reservoir)
+            Slot_3: generic_96_well_plate.json (96-Well Drug Plate)
+            Slot_4: tip_rack_1000ul.json (Tips)
+            Slot_5: generic_96_well_plate.json (Target 96-Well Plate)
+        - Machine 1 (8×1000 µL):
+            Slot_3: myriamed_48_well.json (EHM Plate)
+            Slot_4: tip_rack_1000ul.json (Tips)
+            Slot_5: myriamed_48_well.json (EHM Plate)
+            Slot_6: reservoir_7_column.json (7-Well Reservoir)
+        - Machine 2 (1–10 µL):
+            Slot_3: generic_96_well_plate.json (96-Well Plate)
+            Slot_4: tip_rack_1000ul.json (Tips)
+            Slot_5: myriamed_48_well.json (EHM Plate)
+            Slot_6: myriamed_48_well.json (EHM Plate)
+        """
+        pid = str(profile_id or getattr(self, "active_profile_id", "machine_2_1_10ul")).lower()
+
+        grid_layout = [
+            ("Slot_1", 135.2, 0.0, 127.8, 26.0),
+            ("Slot_2", 0.0, 0.0, 127.8, 26.0),
+            ("Slot_3", 135.2, 45.0, 127.8, 85.5),
+            ("Slot_4", 0.0, 45.0, 127.8, 85.5),
+            ("Slot_5", 135.2, 144.0, 127.8, 85.5),
+            ("Slot_6", 0.0, 144.0, 127.8, 85.5),
+        ]
+        for name, x, y, w, h in grid_layout:
+            if name not in self.lims.deck_slots:
+                slot = DeckSlot(name, x, y, w, h)
+                slot.z_offset = 0.0
+                self.lims.deck_slots[name] = slot
+            if name not in self.placed_slots:
+                self.placed_slots.append(name)
+            if name in self.unplaced_slots:
+                self.unplaced_slots.remove(name)
+
+        if "300" in pid or "machine_3" in pid:
+            default_map = {
+                "Slot_1": "reservoir_3_well.json",
+                "Slot_3": "generic_96_well_plate.json",
+                "Slot_4": "tip_rack_1000ul.json",
+                "Slot_5": "generic_96_well_plate.json",
+            }
+        elif "1000" in pid or "machine_1" in pid:
+            default_map = {
+                "Slot_3": "myriamed_48_well.json",
+                "Slot_4": "tip_rack_1000ul.json",
+                "Slot_5": "myriamed_48_well.json",
+                "Slot_6": "reservoir_7_column.json",
+            }
+        else:
+            default_map = {
+                "Slot_3": "generic_96_well_plate.json",
+                "Slot_4": "tip_rack_1000ul.json",
+                "Slot_5": "myriamed_48_well.json",
+                "Slot_6": "myriamed_48_well.json",
+            }
+
+        self.lims.deck_labware.clear()
+        lw_dir = self.get_labware_dir()
+        for s_name, lw_file in default_map.items():
+            lw_path = os.path.join(lw_dir, lw_file)
+            if os.path.exists(lw_path):
+                self.lims.deck_labware[s_name] = Labware(lw_path)
+                self.lims.deck_labware[s_name].source_file = lw_file
+
+        self.sync_deck_manager()
+        try:
+            self.refresh_ui()
+        except Exception:
+            pass
+        if hasattr(self, "_update_deck_and_tip_preview"):
+            try:
+                self._update_deck_and_tip_preview()
+            except Exception:
+                pass
+        if hasattr(self, "logger"):
+            summary = ", ".join(f"{k}: {v}" for k, v in sorted(default_map.items()))
+            self.logger.info(f"[DEFAULT DECK] Loaded profile deck for '{pid}': {summary}")
+
     def emergency_reset(self):
         cal_path = self.get_calibration_path()
         if os.path.exists(cal_path):
             self._deserialize_workspace(cal_path)
-        if not self.lims.deck_slots:
-            self.lims.deck_labware.clear()
-            self.placed_slots.clear()
-            self.unplaced_slots.clear()
-            grid_layout = [("Slot_1", 135.2, 0.0, 127.8, 26.0), ("Slot_2", 0.0, 0.0, 127.8, 26.0),
-                           ("Slot_3", 135.2, 45.0, 127.8, 85.5), ("Slot_4", 0.0, 45.0, 127.8, 85.5),
-                           ("Slot_5", 135.2, 144.0, 127.8, 85.5), ("Slot_6", 0.0, 144.0, 127.8, 85.5)]
-            for name, x, y, w, h in grid_layout:
-                slot = DeckSlot(name, x, y, w, h)
-                slot.z_offset = 0.0
-                self.lims.deck_slots[name] = slot
-                self.placed_slots.append(name)
-            self.refresh_ui()
-            self.sync_deck_manager()
+        self.apply_default_deck_for_profile(getattr(self, "active_profile_id", "machine_2_1_10ul"))
 
     def action_save_workflow_as(self):
         if not self.workflow_sequence: return
@@ -8169,9 +10079,17 @@ class LIMSMasterApp:
             with open(filepath, 'w') as f: json.dump(self.workflow_sequence, f, indent=4)
 
     def action_load_workflow(self):
-        proto_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "protocols")
-        if not os.path.isdir(proto_dir):
-            proto_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "protocols")
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        parent_dir = os.path.dirname(script_dir)
+        proto_dir = ""
+        for candidate in (
+            os.path.join(script_dir, "protocols"),
+            os.path.join(parent_dir, "robolab_gui", "resources", "protocols"),
+            os.path.join(parent_dir, "protocols"),
+        ):
+            if os.path.isdir(candidate):
+                proto_dir = candidate
+                break
         filepath = filedialog.askopenfilename(
             title="Import Workflow Sequence",
             initialdir=proto_dir if os.path.isdir(proto_dir) else None,
@@ -8227,6 +10145,10 @@ class LIMSMasterApp:
                 slot_descs = {}
                 for st in loaded_sequence:
                     s_name, lw_file = st.get('slot', ''), st.get('labware', '')
+                    if s_name == "Slot_1" and lw_file == "tube_rack_2x6_2ml.json":
+                        existing_s1 = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None)
+                        lw_file = existing_s1 if (existing_s1 and existing_s1 != "tube_rack_2x6_2ml.json") else "reservoir_3_well.json"
+                        st["labware"] = lw_file
                     if s_name and lw_file and s_name.startswith("Slot_") and s_name not in declared_deck:
                         declared_deck[s_name] = lw_file
                         slot_descs[s_name] = f"Protocol declared labware ({lw_file})"
@@ -8308,6 +10230,10 @@ class LIMSMasterApp:
         declared = {}
         for st in sequence:
             s_name, lw_file = st.get('slot', ''), st.get('labware', '')
+            if s_name == "Slot_1" and lw_file == "tube_rack_2x6_2ml.json":
+                existing_s1 = getattr(self.lims.deck_labware.get("Slot_1"), "source_file", None)
+                lw_file = existing_s1 if (existing_s1 and existing_s1 != "tube_rack_2x6_2ml.json") else "reservoir_3_well.json"
+                st["labware"] = lw_file
             if s_name and lw_file and s_name not in declared:
                 declared[s_name] = lw_file
 
@@ -8474,7 +10400,7 @@ class LIMSMasterApp:
             frame_stroke.pack(fill=tk.X, padx=15, pady=8)
             ttk.Label(frame_stroke, text="Max Pipette Stroke (µL):").pack(side=tk.LEFT)
             ent_stroke = ttk.Entry(frame_stroke, width=8)
-            current_tip_vol = getattr(getattr(self.lims, 'pipettor', None), 'tip_volume', 200.0)
+            current_tip_vol = getattr(getattr(self.lims, 'pipettor', None), 'tip_volume', 250.0)
             ent_stroke.insert(0, str(float(current_tip_vol)))
             ent_stroke.pack(side=tk.LEFT, padx=5)
 
@@ -8498,7 +10424,7 @@ class LIMSMasterApp:
                     try:
                         max_vol = float(ent_stroke.get())
                     except ValueError:
-                        max_vol = 200.0
+                        max_vol = 250.0
 
                     converted_steps = convert_opentrons_py_to_biohit(
                         filepath,

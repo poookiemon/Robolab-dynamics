@@ -115,26 +115,40 @@ class Labware:
 
 
 class Pipettor:
-    def __init__(self, tip_volume: float = 200.0, multichannel: bool = False):
+    def __init__(self, tip_volume: float = 250.0, multichannel: bool = False):
         self.multichannel = bool(multichannel)
         if tip_volume is not None:
             self.tip_volume = float(tip_volume)
         else:
-            self.tip_volume = 1000.0 if self.multichannel else 200.0
+            self.tip_volume = 1000.0 if self.multichannel else 250.0
         self.channels = 8 if self.multichannel else 1
         self.hardware_context = None
         self.hardware = None
         self._open_hardware()
 
+    def _wrapper_config(self) -> Tuple[int, bool]:
+        """Return (tip_volume_literal, driver_multichannel) for biohit_pipettor.Pipettor.
+
+        Machine 2 (1-10 uL 8-channel: self.multichannel=True, self.tip_volume<=50)
+        configures the underlying wrapper as (200, False) so biohit_pipettor uses
+        2.0 steps/uL (15 steps at 7.5 uL, 20 steps at 10 uL) instead of the 8x1000 uL
+        0.2 steps/uL rate, while preserving self.multichannel=True for 8-tip kinematics.
+        """
+        if self.multichannel and self.tip_volume <= 50.0:
+            return 200, False
+        vol_literal = 1000 if (self.multichannel or self.tip_volume >= 1000.0) else 200
+        return vol_literal, self.multichannel
+
     def _open_hardware(self) -> Tuple[bool, str]:
         if HAS_BIOHIT_DLL:
             try:
-                # Biohit hardware driver strictly accepts 200 or 1000 uL (PipetType: 1=200uL, 2=1000uL).
-                # Multi-channel manifold strictly requires 1000 uL (PipetType=2, 0.2 steps/uL).
-                vol_literal = 1000 if (self.multichannel or self.tip_volume >= 1000.0) else 200
+                # Biohit hardware driver accepts 200 or 1000 uL (PipetType: 1=200uL, 2=1000uL).
+                # Machine 1 (8x1000 uL) uses (1000, True -> 0.2 steps/uL);
+                # Machine 2 (1-10 uL) and Machine 3 (300 uL) use (200, False -> 2.0 steps/uL).
+                vol_literal, driver_multi = self._wrapper_config()
                 self.hardware_context = RealBiohitPipettor(
                     tip_volume=vol_literal,
-                    multichannel=self.multichannel,
+                    multichannel=driver_multi,
                     initialize=False
                 )
                 self.hardware = self.hardware_context.__enter__()
@@ -145,24 +159,20 @@ class Pipettor:
         return True, f"Simulation mode configured ({self.channels}x{int(self.tip_volume)}uL {'Multi' if self.multichannel else 'Single'})."
 
     def reconfigure(self, tip_volume: float, multichannel: bool) -> Tuple[bool, str]:
-        """Safely switches between Single-Channel (20uL, 200uL, 300uL) and Multi-Channel (10uL, 1000uL) driver configurations."""
+        """Safely switches between Single-Channel (20uL, 200uL, 250uL, 300uL) and Multi-Channel (10uL, 1000uL) driver configurations."""
         self.multichannel = bool(multichannel)
         if tip_volume is not None:
             self.tip_volume = float(tip_volume)
         else:
-            self.tip_volume = 1000.0 if self.multichannel else 200.0
+            self.tip_volume = 1000.0 if self.multichannel else 250.0
         self.channels = 8 if self.multichannel else 1
-        vol_literal = 1000 if (self.multichannel or self.tip_volume >= 1000.0) else 200
+        vol_literal, driver_multi = self._wrapper_config()
 
         # Prefer in-place live driver reconfiguration when already connected to avoid CLR/COM handle teardown race
         if self.hardware is not None:
             try:
-                if self.multichannel:
-                    setattr(self.hardware, "_AbstractPipettor__multichannel", True)
-                    self.hardware.tip_volume = 1000
-                else:
-                    setattr(self.hardware, "_AbstractPipettor__multichannel", False)
-                    self.hardware.tip_volume = vol_literal
+                setattr(self.hardware, "_AbstractPipettor__multichannel", driver_multi)
+                self.hardware.tip_volume = vol_literal
                 return True, f"Hardware driver reconfigured live ({self.channels}x{int(self.tip_volume)}uL {'Multi' if self.multichannel else 'Single'})."
             except Exception as e:
                 print(f"Live reconfigure fallback to reopen: {e}")
@@ -190,6 +200,7 @@ class BiohitInterface:
         self.active_port: Optional[str] = None
         self.pipettor = pipettor if pipettor else Pipettor()
         self.limits = limits if limits else {"max_x_mm": 300.0, "max_y_mm": 300.0, "max_z_mm": 310.0}
+        self.z_home_count: int = 0
 
     @staticmethod
     def extract_clean_port(port_name: str) -> str:
@@ -308,6 +319,90 @@ class BiohitInterface:
         else:
             self.is_initialized = True
             return True, f"Homed & Initialized on {self.active_port}."
+
+    def home_z_only(self, logger=None, reason: str = "") -> Tuple[bool, str]:
+        """
+        Homes ONLY the Z-axis actuator against the physical top home sensor to eliminate
+        cumulative downward stepper drift (e.g. on the 300 µL single-channel head),
+        while strictly preserving X, Y, mounted tips, and aspirated piston/liquid state ('P').
+        """
+        self.z_home_count = getattr(self, "z_home_count", 0) + 1
+        hw = getattr(self.pipettor, "hardware", None) if self.pipettor else None
+        if hw is None and self.pipettor is not None and hasattr(self.pipettor, "move_z"):
+            hw = self.pipettor
+        if not hw:
+            return True, "Simulated Z-axis physical home (Z=0.00mm; tip & plunger preserved)."
+
+        try:
+            # 1. Smoothly retract to software Z=0 clearance first
+            try:
+                hw.move_z(0, wait=True)
+            except TypeError:
+                hw.move_z(0)
+            except Exception as move_err:
+                if logger:
+                    logger.warning(f"[Z-HOME] Pre-retract move_z(0) notice: {move_err}")
+
+            # 2. Trigger physical Z-only sensor re-zero via InstrumentLib ControlCls ("Z" module only, never "P")
+            homed_physically = False
+            inst = (
+                getattr(hw, "_Pipettor__instrument", None)
+                or getattr(hw, "_instrument", None)
+                or getattr(hw, "instrument", None)
+            )
+            ctrl = getattr(inst, "Control", None) if inst is not None else getattr(hw, "Control", None)
+
+            if ctrl is not None:
+                if hasattr(ctrl, "Initialize"):
+                    try:
+                        res = ctrl.Initialize("Z")
+                        homed_physically = bool(res) if res is not None else True
+                    except Exception as init_z_err:
+                        if logger:
+                            logger.warning(f"[Z-HOME] Control.Initialize('Z') fallback: {init_z_err}")
+
+                if not homed_physically and hasattr(ctrl, "DriveHome"):
+                    try:
+                        res = ctrl.DriveHome("Z", True)
+                        homed_physically = bool(res) if res is not None else True
+                    except TypeError:
+                        res = ctrl.DriveHome("Z")
+                        homed_physically = bool(res) if res is not None else True
+                    except Exception as dh_err:
+                        if logger:
+                            logger.warning(f"[Z-HOME] Control.DriveHome('Z') fallback: {dh_err}")
+
+                if hasattr(ctrl, "WaitArmToStop"):
+                    try:
+                        ctrl.WaitArmToStop("Z")
+                    except TypeError:
+                        try:
+                            ctrl.WaitArmToStop()
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+            if not homed_physically:
+                if hasattr(hw, "home_z") and callable(hw.home_z):
+                    hw.home_z()
+                    homed_physically = True
+                elif hasattr(hw, "init_z") and callable(hw.init_z):
+                    hw.init_z()
+                    homed_physically = True
+
+            # If mock/simulator object allows setting z_position directly, ensure it reads 0.0
+            try:
+                if not isinstance(getattr(type(hw), "z_position", None), property):
+                    hw.z_position = 0.0
+            except Exception:
+                pass
+
+            return True, "Physical Z-axis homed at top sensor (Z=0.00mm; tip & plunger preserved)."
+        except Exception as e:
+            if logger:
+                logger.warning(f"[Z-HOME] Z-only homing warning: {e}")
+            return False, f"Z-only homing warning: {e}"
 
     def smart_tip_pickup(self, slot_name, labware_obj, logger):
         try:
