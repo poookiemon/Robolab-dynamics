@@ -7,8 +7,7 @@
         "height_mm": 26.0,
         "z_offset": 0.0,
         "is_placed": true,
-        "labware_file": "reservoir_3_well.json",
-        "description": "3-Well Reservoir Media: A1 for Plate 1, A2 for Plate 2"
+        "labware_file": "reservoir_3_well.json"
     },
     "Slot_2": {
         "name": "Slot_2",
@@ -18,8 +17,7 @@
         "height_mm": 26.0,
         "z_offset": 0.0,
         "is_placed": true,
-        "labware_file": "reservoir_3_well.json",
-        "description": "3-Well Reservoir: A1 Media Discard & Tip Discard"
+        "labware_file": null
     },
     "Slot_3": {
         "name": "Slot_3",
@@ -29,8 +27,7 @@
         "height_mm": 85.5,
         "z_offset": 0.0,
         "is_placed": true,
-        "labware_file": "generic_96_well_plate.json",
-        "description": "96-Well Drug Plate (Concentrated Stocks / Dilution)"
+        "labware_file": "generic_96_well_plate.json"
     },
     "Slot_4": {
         "name": "Slot_4",
@@ -40,8 +37,7 @@
         "height_mm": 85.5,
         "z_offset": 0.0,
         "is_placed": true,
-        "labware_file": "tip_rack_1000ul.json",
-        "description": "1000 \u00b5L Tip Rack (96 Tips)"
+        "labware_file": "tip_rack_1000ul.json"
     },
     "Slot_5": {
         "name": "Slot_5",
@@ -51,8 +47,7 @@
         "height_mm": 85.5,
         "z_offset": 0.0,
         "is_placed": true,
-        "labware_file": "myriamed_48_well.json",
-        "description": "Myriamed 48-Well EHM Plate 1"
+        "labware_file": "generic_96_well_plate.json"
     },
     "Slot_6": {
         "name": "Slot_6",
@@ -62,7 +57,6 @@
         "height_mm": 85.5,
         "z_offset": 0.0,
         "is_placed": true,
-        "labware_file": "myriamed_48_well.json",
-        "description": "Myriamed 48-Well EHM Plate 2 (Sixth Slot)"
+        "labware_file": null
     }
 }
