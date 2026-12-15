@@ -228,14 +228,20 @@ class Plate48Myriamed(LabwareBase):
         return cx, cy
 
     def get_aspirate_z(self, slot: 'DeckSlot', well_id: str, current_vol_ul: float = 0.0, submerge_mm: float = 2.0) -> float:
-        # User physically calibrated: 24.17mm deep near well bottom for 8x1000 EHM plates
+        # User physically calibrated: 35.48mm on Slot_4 (FOC48), 24.17mm on Slot_3/Slot_5 for 8x1000 EHM plates
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            return 35.48
         return 24.17
 
     def get_dispense_z(self, slot: 'DeckSlot', well_id: str, in_liquid: bool = False) -> float:
-        # Calibrated EHM: 24.17mm in-liquid, 14.17mm contact-free (10mm above well bottom)
+        # Calibrated EHM: 35.48/25.48mm on Slot_4 (FOC48), 24.17/14.17mm on Slot_3/Slot_5 (10mm above well bottom)
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            return 35.48 if in_liquid else 25.48
         return 24.17 if in_liquid else 14.17
 
     def get_mix_z(self, slot: 'DeckSlot', well_id: str) -> float:
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            return 35.48
         return 24.17
 
 

@@ -155,6 +155,8 @@ class LIMSMasterApp:
             "tip_rack_discard_z": 40.50,
             "ehm_aspirate_z": 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 24.17,
             "ehm_dispense_z": 62.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 14.17,
+            "ehm_slot4_aspirate_z": 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 35.48,
+            "ehm_slot4_dispense_z": 62.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 25.48,
             "plate96_aspirate_z": 98.72 if "300" in self.active_profile_id else 78.40,
             "plate96_dispense_z": 98.72 if "300" in self.active_profile_id else 68.43,
             "plate96_dmso_dispense_z": 98.72 if "300" in self.active_profile_id else 68.43,
@@ -5333,6 +5335,8 @@ class LIMSMasterApp:
         fields = [
             ("ehm_aspirate_z", "EHM Old Media Removal (Inside Well):", "24.17"),
             ("ehm_dispense_z", "EHM Fresh Media Addition (1cm Above Bottom):", "14.17"),
+            ("ehm_slot4_aspirate_z", "EHM Plate on Slot 4 (FOC48 Inside Well):", "35.48"),
+            ("ehm_slot4_dispense_z", "EHM Plate on Slot 4 (1cm Above Bottom):", "25.48"),
             ("plate96_aspirate_z", "96-Well Plate Deep Aspirate / Mix Height:", "98.72"),
             ("plate96_dispense_z", "96-Well Plate Standard Dispense Height:", "98.72"),
             ("plate96_dmso_dispense_z", "96-Well DMSO Dispense Height (300µL Base / Mix Depth):", "98.72"),
@@ -7347,14 +7351,21 @@ class LIMSMasterApp:
             )
             is_triplicate = "triplicate" in str(getattr(self, "current_protocol_file", "")).lower() or "triplicate" in str(getattr(self, "loaded_protocol_name", "")).lower()
             is_96 = (kind in ("plate96", None)) or is_triplicate or "96" in str(getattr(labware_obj, "source_file", "")).lower() or "96" in str(getattr(labware_obj, "name", "")).lower()
-            # EHM 48-Well Plates (Slot 5 & Slot 6) calibrated depth: 72.35mm (safe, prevents tip bending)
+            # EHM 48-Well Plates (Slot 3 & 5: 24.17mm on M1; Slot 4 FOC48: 35.48mm on M1; M2/M3: 72.35mm)
             if kind == "ehm48" or (slot_name in ("Slot_5", "Slot_6") and "reservoir" not in str(kind) and "waste" not in str(kind) and "96" not in str(getattr(labware_obj, "source_file", "")).lower()):
-                def_ehm_asp = 72.35 if (is_10ul or is_300ul) else 24.17
-                def_ehm_disp = 62.35 if (is_10ul or is_300ul) else 14.17
+                is_m1_slot4_ehm = (slot_name == "Slot_4") and not is_10ul and not is_300ul
+                if is_m1_slot4_ehm:
+                    asp_val = float(self.calibrated_heights.get("ehm_slot4_aspirate_z", 35.48))
+                    disp_val = float(self.calibrated_heights.get("ehm_slot4_dispense_z", 25.48))
+                else:
+                    def_ehm_asp = 72.35 if (is_10ul or is_300ul) else 24.17
+                    def_ehm_disp = 62.35 if (is_10ul or is_300ul) else 14.17
+                    asp_val = float(self.calibrated_heights.get("ehm_aspirate_z", def_ehm_asp))
+                    disp_val = float(self.calibrated_heights.get("ehm_dispense_z", def_ehm_disp))
                 if action in ("Aspirate Media", "Mix Well") or int(mix_cycles or 0) > 0:
-                    return min(float(self.calibrated_heights.get("ehm_aspirate_z", def_ehm_asp)) + slot_z_offset + extra_z, 103.5)
+                    return min(asp_val + slot_z_offset + extra_z, 103.5)
                 elif action == "Dispense Media":
-                    return min(float(self.calibrated_heights.get("ehm_dispense_z", def_ehm_disp)) + slot_z_offset + extra_z, 103.5)
+                    return min(disp_val + slot_z_offset + extra_z, 103.5)
             elif kind == "plate96" or (is_8ch and slot_name in ("Slot_3", "Slot_5") and is_96) or (is_300ul and slot_name in ("Slot_3", "Slot_5")):
                 def_p96_asp = 98.72 if is_300ul else 78.40
                 def_p96_disp = 98.72 if is_300ul else 68.43

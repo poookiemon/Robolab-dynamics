@@ -624,11 +624,11 @@ def test_ca2_curve_foc48(app):
         assert sleeps.count(0.5) >= 90 and sleeps.count(0.5) < 120, f"Expected 45s wait override (~90x0.5s), got {sleeps.count(0.5)}x0.5s"
         # Wait + FOC48 parked at safety origin (0,0,0)
         assert (0.0, 0.0, 0.0) in xy_moves
-        # Slot_5 reservoir A1 aspirated at Z=90.42, Slot_4 EHM mixed at Z=24.17, Slot_6 waste at Z=8.37
+        # Slot_5 reservoir A1 aspirated at Z=90.42, Slot_4 EHM mixed at Z=35.48, Slot_6 waste at Z=8.37
         assert (246.19, 183.64, 0.0) in xy_moves
         assert (63.9, 186.75, 0.0) in xy_moves
         assert 90.42 in [round(z, 2) for z in mock_hw.z_moves]
-        assert 24.17 in [round(z, 2) for z in mock_hw.z_moves]
+        assert 35.48 in [round(z, 2) for z in mock_hw.z_moves]
         assert 8.37 in [round(z, 2) for z in mock_hw.z_moves]
         # Clean reset after run completes
         assert app.run_foc_experiment is None and app.run_incubate_wait_override_sec is None
