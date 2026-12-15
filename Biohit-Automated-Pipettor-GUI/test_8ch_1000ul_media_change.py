@@ -624,8 +624,8 @@ def test_ca2_curve_foc48(app):
         assert sleeps.count(0.5) >= 90 and sleeps.count(0.5) < 120, f"Expected 45s wait override (~90x0.5s), got {sleeps.count(0.5)}x0.5s"
         # Wait + FOC48 parked at safety origin (0,0,0)
         assert (0.0, 0.0, 0.0) in xy_moves
-        # Slot_3 tips (242.67, 84.58), Slot_4 EHM (105.95, 84.39, Z=35.48), Slot_5 res (246.19, 183.64, Z=90.42), Slot_6 waste (63.9, 186.75, Z=8.37)
-        assert (242.67, 84.58, 0.0) in xy_moves, f"Expected Slot_3 tip pickup (242.67, 84.58), got {xy_moves}"
+        # Slot_3 tips (243.14, 84.58), Slot_4 EHM (105.95, 84.39, Z=35.48), Slot_5 res (246.19, 183.64, Z=90.42), Slot_6 waste (63.9, 186.75, Z=8.37)
+        assert (243.14, 84.58, 0.0) in xy_moves, f"Expected Slot_3 tip pickup (243.14, 84.58), got {xy_moves}"
         assert (105.95, 84.39, 0.0) in xy_moves, f"Expected Slot_4 EHM A1 (105.95, 84.39), got {xy_moves}"
         assert (246.19, 183.64, 0.0) in xy_moves
         assert (63.9, 186.75, 0.0) in xy_moves

@@ -6994,7 +6994,7 @@ class LIMSMasterApp:
                             return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
                         return (105.63 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     if slot_name == "Slot_3" and is_m1_8x1000 and not is_10ul:
-                        return round((242.67 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
+                        return round((243.14 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
                     if is_10ul:
                         return (ox - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     return (ox - (c_idx * 9.0)) + learned_dx, (oy + (r_idx * 9.0)) + learned_dy
@@ -8925,8 +8925,26 @@ class LIMSMasterApp:
             self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
         else:
             needs_8ch = any(s.get('eight_ch_symmetric') for s in self.workflow_sequence) or ("10ul" in getattr(self, "active_profile_id", ""))
-            if needs_8ch and not self.lims.pipettor.multichannel:
-                self.switch_pipettor_head("8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else True, quiet=True)
+            max_seq_vol = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=0.0)
+            target_8ch_label = "8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else (
+                "8-Channel Multi (8×1000 µL)" if max_seq_vol > 50.0 else True
+            )
+            if needs_8ch and (not self.lims.pipettor.multichannel or (max_seq_vol > 50.0 and "1000" not in getattr(self, "active_profile_id", ""))):
+                prev_deck_files = {
+                    sn: getattr(lw, "source_file", None)
+                    for sn, lw in self.lims.deck_labware.items()
+                    if getattr(lw, "source_file", None)
+                }
+                self.switch_pipettor_head(target_8ch_label, quiet=True)
+                # Preserve the deck labware already confirmed for this protocol run
+                if prev_deck_files:
+                    lw_dir = self.get_labware_dir()
+                    for sn, lwf in prev_deck_files.items():
+                        lp = os.path.join(lw_dir, lwf)
+                        if os.path.exists(lp):
+                            self.lims.deck_labware[sn] = Labware(lp)
+                            self.lims.deck_labware[sn].source_file = lwf
+                    self.sync_deck_manager()
             elif not needs_8ch and self.lims.pipettor.multichannel:
                 max_v = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=7.5)
                 if max_v <= 15.0:

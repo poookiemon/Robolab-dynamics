@@ -651,9 +651,9 @@ class TipRack96(LabwareBase):
         if r_idx is None or c_idx is None:
             return slot.center_x, slot.center_y
         ox, oy = slot.origin_a1_xy
-        # Physically calibrated Slot_3 Tip Rack on Machine 1 (8-ch Col 1 centered = 242.67, 84.58 -> A1 = 242.67, 53.08)
+        # Physically calibrated Slot_3 Tip Rack on Machine 1 (8-ch Col 1 centered = 243.14, 84.58 -> A1 = 243.14, 53.08)
         if slot.name == "Slot_3" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
-            ox, oy = 242.67, 53.08
+            ox, oy = 243.14, 53.08
         base_x = ox + self.learned_rack_offset_x
         base_y = oy + self.learned_rack_offset_y
         return round(base_x - (c_idx * self.pitch_x_mm), 2), round(base_y + (r_idx * self.pitch_y_mm), 2)
