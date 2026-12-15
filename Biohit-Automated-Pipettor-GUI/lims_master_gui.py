@@ -6993,6 +6993,8 @@ class LIMSMasterApp:
                         if is_m1_8x1000 and not is_10ul:
                             return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
                         return (105.63 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
+                    if slot_name == "Slot_3" and is_m1_8x1000 and not is_10ul:
+                        return round((242.67 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
                     if is_10ul:
                         return (ox - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     return (ox - (c_idx * 9.0)) + learned_dx, (oy + (r_idx * 9.0)) + learned_dy
@@ -7001,11 +7003,14 @@ class LIMSMasterApp:
                 return tx, oy + (r_idx * 9.0)
             return cx, cy
 
-        # 3. MYRIAMED 48-WELL EHM PLATE (calibrated on Slot_4: cols 105..15, rows 57..119, +1.0mm X offset, -2.0mm Y offset)
+        # 3. MYRIAMED 48-WELL EHM PLATE (Slot_4 FOC48 on M1: Col 1 centered = 105.95, 84.39; Slot_3/5: +1.0mm X, -2.0mm Y)
         if kind == "ehm48":
             col_dx = [0.0, -18.0, -36.0, -54.0, -72.0, -90.0]
             row_dy = [1.0, 9.0, 18.0, 26.0, 35.0, 44.0, 54.0, 63.0]
+            is_m1_8x1000 = ("1000" in getattr(self, "active_profile_id", "")) or ("machine_1" in getattr(self, "active_profile_id", ""))
             if r_idx is not None and r_idx < len(row_dy) and c_idx < len(col_dx):
+                if slot_name == "Slot_4" and is_m1_8x1000:
+                    return round(ox + col_dx[c_idx] + 0.35, 2), round(oy + row_dy[r_idx] - 0.63, 2)
                 return ox + col_dx[c_idx] + 1.0, oy + row_dy[r_idx] - 2.0
             return cx, cy
 
@@ -8879,7 +8884,11 @@ class LIMSMasterApp:
             messagebox.showinfo("No Protocol", "No protocol steps loaded in the Protocol Runner.")
             return
 
-        is_300_run = (
+        has_explicit_8ch = any(
+            s.get("eight_ch_symmetric") or ("-" in str(s.get("mounted_channels", "")))
+            for s in self.workflow_sequence
+        )
+        is_300_run = (not has_explicit_8ch) and (
             ("300" in getattr(self, "active_profile_id", ""))
             or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
             or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
