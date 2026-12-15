@@ -470,6 +470,9 @@ def main():
             loaded_cols={1, 2, 3, 4, 5},
             pre_removed_tips=("E4", "E5"),
         )
+
+        # 5. Ca2+ Curve (8 mM & 7 mM) + Wait & FOC48 on Machine 1 Slots 3..6
+        test_ca2_curve_foc48(app)
     finally:
         try:
             app.on_closing()
@@ -477,8 +480,211 @@ def main():
             pass
 
     print("\n======================================================================")
-    print("ALL 8x1000 uL EHM MEDIA CHANGE VERIFICATION TESTS PASSED (5/5)!")
+    print("ALL 8x1000 uL EHM MEDIA CHANGE VERIFICATION TESTS PASSED (6/6)!")
     print("======================================================================")
+
+
+def test_ca2_curve_foc48(app):
+    """Verify Ca2+ Curve (8 mM & 7 mM) + Wait & FOC48 protocols, Slot_5 reservoir XY, and FOC48/Wait runtime overrides."""
+    import json
+    import time as _time
+    import foc_automation
+
+    app.switch_machine_profile("machine_1_8x1000", save_to_disk=False)
+    app.switch_pipettor_head("8-Channel Multi (8×1000 µL)", quiet=True)
+
+    # 1. Machine 1 protocol dropdown exposes both 8 mM and 7 mM Ca2+ Curve + Wait & FOC48
+    m1_protos = app._get_protocols_for_pipettor("8-Channel Multi (8×1000 µL)")
+    assert "Ca2+ Curve (8 mM High-Ca) + Wait & FOC48" in m1_protos
+    assert "Ca2+ Curve (7 mM High-Ca) + Wait & FOC48" in m1_protos
+
+    # 2. Verify JSON structure for both 8 mM and 7 mM versions
+    loaded = {}
+    for ca_mm in (8, 7):
+        fn = f"ca2_curve_8ch_1000ul_{ca_mm}mM_foc48.json"
+        fp = app.resolve_protocol_path(fn)
+        assert fp and os.path.exists(fp), f"Missing {fn}"
+        with open(fp, "r") as f:
+            seq = json.load(f)
+        loaded[ca_mm] = seq
+        picks = [s for s in seq if s.get("action") == "Pick Up Tip"]
+        drops = [s for s in seq if s.get("action") == "Discard Tip"]
+        waits = [s for s in seq if s.get("action") == "System: Incubate (Wait)"]
+        focs = [s for s in seq if s.get("action") == "System: FOC48 Measurement"]
+        mixes = [s for s in seq if s.get("action") == "Mix Well"]
+        res_asps = [s for s in seq if s.get("action") == "Aspirate Media" and s.get("slot") == "Slot_5"]
+        assert len(picks) == 1 and picks[0]["slot"] == "Slot_3" and picks[0]["well"] == "A1"
+        assert len(drops) == 1 and drops[0]["slot"] == "Slot_6" and drops[0]["well"] == "A1"
+        assert len(waits) == 24 and all(w["volume"] == 180.0 for w in waits)
+        assert len(focs) == 24
+        assert len(mixes) == 24 * 6 and all(m["slot"] == "Slot_4" and m["mix_cycles"] == 5 and m["mix_volume"] == 500.0 for m in mixes)
+        assert res_asps and all(s["well"] in ("A1", "A2", "A3", "A4", "A5", "A6", "A7") for s in res_asps)
+
+    # 3. Verify Slot_5 vs Slot_6 7-column reservoir coordinates
+    app.lims.deck_labware.clear()
+    for slot_n, lw_fn in [("Slot_3", "tip_rack_1000ul.json"), ("Slot_4", "myriamed_48_well.json"), ("Slot_5", "reservoir_7_column.json"), ("Slot_6", "waste_trough.json")]:
+        lw = Labware(os.path.join(app.get_labware_dir(), lw_fn))
+        lw.source_file = lw_fn
+        app.lims.deck_labware[slot_n] = lw
+        app.deck_manager.slots[slot_n].labware = None
+    app.sync_deck_manager()
+
+    expected_s5_x = [246.19, 231.19, 212.44, 193.69, 174.94, 156.19, 143.29]
+    for ci, exp_x in enumerate(expected_s5_x, start=1):
+        rx, ry = app._resolve_step_xy({"action": "Aspirate Media", "eight_ch_symmetric": True, "mounted_channels": "A-H", "labware": "reservoir_7_column.json"}, "Slot_5", f"A{ci}")
+        assert abs(rx - exp_x) < 1e-2 and abs(ry - 183.64) < 1e-2, f"Slot_5 A{ci} expected ({exp_x}, 183.64), got ({rx}, {ry})"
+    # Slot_6 Reservoir7Column preserved unchanged
+    lw_r7 = Labware(os.path.join(app.get_labware_dir(), "reservoir_7_column.json"))
+    lw_r7.source_file = "reservoir_7_column.json"
+    app.lims.deck_labware["Slot_6"] = lw_r7
+    app.deck_manager.slots["Slot_6"].labware = None
+    assert app._calculate_xy("Slot_6", "A4") == (56.31, 183.64)
+    # Restore Slot_6 open waste trough
+    lw_w = Labware(os.path.join(app.get_labware_dir(), "waste_trough.json"))
+    lw_w.source_file = "waste_trough.json"
+    app.lims.deck_labware["Slot_6"] = lw_w
+    app.deck_manager.slots["Slot_6"].labware = None
+
+    # 4. End-to-end headless run_sequence on step-1 + Wait + FOC48 + Discard slice verifying overrides & XYZ
+    seq_8mm = loaded[8]
+    # Slice: Tip Pickup (0) + Step 1 removal/addition/mix/wait/foc48 + Final Discard (-1)
+    first_foc_idx = next(idx for idx, s in enumerate(seq_8mm) if s.get("action") == "System: FOC48 Measurement")
+    test_slice = list(seq_8mm[: first_foc_idx + 1]) + [seq_8mm[-1]]
+
+    class _MockM1Hw:
+        def __init__(self):
+            self.multichannel = True
+            self.tip_volume = 1000.0
+            self.z_position = 0.0
+            self.z_speed = 8
+            self.x_speed = 8
+            self.y_speed = 8
+            self.tip_pickup_force = 26
+            self.aspirate_speed = 1
+            self.dispense_speed = 5
+            self.z_moves = []
+            self.piston = []
+
+        def move_z(self, z, wait=True):
+            self.z_position = float(z)
+            self.z_moves.append(float(z))
+
+        def move_xy(self, x, y, speed=None, wait=True):
+            pass
+
+        def pick_tip(self, lim):
+            self.z_position = 86.36
+
+        def eject_tip(self):
+            pass
+
+        def aspirate(self, v, wait=True):
+            self.piston.append(("asp", float(v)))
+
+        def dispense(self, v, wait=True):
+            self.piston.append(("disp", float(v)))
+
+    orig_hw_ready = app.lims.hw.is_initialized
+    orig_pip_hw = app.lims.pipettor.hardware
+    orig_move_to = app.lims.hw.move_to
+    orig_home_z = app.lims.hw.home_z_only
+    orig_headless = getattr(app, "headless_test_mode", False)
+    orig_enable_mix = getattr(app, "enable_mixing_for_run", True)
+    orig_z_home = app.mid_protocol_z_home_var.get() if hasattr(app, "mid_protocol_z_home_var") else True
+    orig_sleep = _time.sleep
+    orig_exec_foc = foc_automation.execute_foc48_measurement
+
+    mock_hw = _MockM1Hw()
+    xy_moves = []
+    sleeps = []
+    foc_calls = []
+
+    try:
+        app.headless_test_mode = True
+        app.enable_mixing_for_run = True
+        if hasattr(app, "mid_protocol_z_home_var"):
+            app.mid_protocol_z_home_var.set(False)
+        app.lims.hw.is_initialized = True
+        app.lims.pipettor.hardware = mock_hw
+        app.lims.hw.move_to = lambda x, y, z, speed=100: xy_moves.append((round(float(x), 2), round(float(y), 2), round(float(z), 2)))
+        app.lims.hw.home_z_only = lambda **_k: (True, "mock")
+        _time.sleep = lambda s: sleeps.append(float(s))
+        foc_automation.execute_foc48_measurement = lambda plate_name="", logger=None: (foc_calls.append(plate_name), True)[1]
+
+        app.reset_tip_rack_memory("Slot_3", announce=False)
+        app._worker_has_tip = False
+        app.has_tip_var.set(False)
+        app.run_foc_experiment = "20261215_PlateA"
+        app.run_incubate_wait_override_sec = 45.0
+        app.workflow_sequence = test_slice
+        app.run_sequence()
+
+        assert foc_calls == ["20261215_PlateA"], f"Expected FOC48 save experiment '20261215_PlateA', got {foc_calls}"
+        # Wait slice 45.0s should produce 90 x 0.5s sleeps (vs 360 x 0.5s for 180s)
+        assert sleeps.count(0.5) >= 90 and sleeps.count(0.5) < 120, f"Expected 45s wait override (~90x0.5s), got {sleeps.count(0.5)}x0.5s"
+        # Wait + FOC48 parked at safety origin (0,0,0)
+        assert (0.0, 0.0, 0.0) in xy_moves
+        # Slot_5 reservoir A1 aspirated at Z=90.42, Slot_4 EHM mixed at Z=24.17, Slot_6 waste at Z=8.37
+        assert (246.19, 183.64, 0.0) in xy_moves
+        assert (63.9, 186.75, 0.0) in xy_moves
+        assert 90.42 in [round(z, 2) for z in mock_hw.z_moves]
+        assert 24.17 in [round(z, 2) for z in mock_hw.z_moves]
+        assert 8.37 in [round(z, 2) for z in mock_hw.z_moves]
+        # Clean reset after run completes
+        assert app.run_foc_experiment is None and app.run_incubate_wait_override_sec is None
+    finally:
+        _time.sleep = orig_sleep
+        foc_automation.execute_foc48_measurement = orig_exec_foc
+        app.lims.hw.is_initialized = orig_hw_ready
+        app.lims.pipettor.hardware = orig_pip_hw
+        app.lims.hw.move_to = orig_move_to
+        app.lims.hw.home_z_only = orig_home_z
+        app.headless_test_mode = orig_headless
+        app.enable_mixing_for_run = orig_enable_mix
+        if hasattr(app, "mid_protocol_z_home_var"):
+            app.mid_protocol_z_home_var.set(orig_z_home)
+        app.workflow_sequence.clear()
+        app.wf_box.delete(0, "end")
+        app.apply_default_deck_for_profile("machine_1_8x1000")
+
+    print("PASS: Machine 1 Ca2+ Curve (8 mM & 7 mM) + Wait & FOC48 protocol, Slot_5 reservoir XY, and FOC48/Wait prompt overrides verified!")
+
+    # 5. Verify Per-Slot / Labware X & Y Offsets (Slot_5 myriamed_48_well.json +1.0mm Y vs reservoir untouched & slot-wide)
+    try:
+        lw_ehm = Labware(os.path.join(app.get_labware_dir(), "myriamed_48_well.json"))
+        lw_ehm.source_file = "myriamed_48_well.json"
+        lw_res7 = Labware(os.path.join(app.get_labware_dir(), "reservoir_7_column.json"))
+        lw_res7.source_file = "reservoir_7_column.json"
+        app.lims.deck_labware["Slot_5"] = lw_ehm
+        app.deck_manager.slots["Slot_5"].labware = None
+
+        step_s5_ehm = {"action": "Dispense Media", "eight_ch_symmetric": True, "mounted_channels": "A-H", "labware": "myriamed_48_well.json"}
+        step_s5_res = {"action": "Aspirate Media", "eight_ch_symmetric": True, "mounted_channels": "A-H", "labware": "reservoir_7_column.json"}
+        step_s3_ehm = {"action": "Dispense Media", "eight_ch_symmetric": True, "mounted_channels": "A-H", "labware": "myriamed_48_well.json"}
+
+        nom_s5_ehm = app._resolve_step_xy(step_s5_ehm, "Slot_5", "A1")
+        nom_s3_ehm = app._resolve_step_xy(step_s3_ehm, "Slot_3", "A1")
+        app.calibrated_heights["slot_xy_offsets"] = {"Slot_5::myriamed_48_well.json": {"X": 0.0, "Y": 1.0}}
+
+        adj_s5_ehm = app._resolve_step_xy(step_s5_ehm, "Slot_5", "A1")
+        assert abs(adj_s5_ehm[0] - nom_s5_ehm[0]) < 1e-4 and abs(adj_s5_ehm[1] - (nom_s5_ehm[1] + 1.0)) < 1e-4, (
+            f"Expected +1.0mm Y on Slot_5 EHM, got {adj_s5_ehm} vs nominal {nom_s5_ehm}"
+        )
+        # Labware-specific offset must NOT affect Slot_3 or reservoir_7_column.json on Slot_5
+        assert app._resolve_step_xy(step_s3_ehm, "Slot_3", "A1") == nom_s3_ehm
+        app.lims.deck_labware["Slot_5"] = lw_res7
+        app.deck_manager.slots["Slot_5"].labware = None
+        assert app._resolve_step_xy(step_s5_res, "Slot_5", "A1") == (246.19, 183.64)
+
+        # Slot-wide offset applies when no labware-specific entry overrides it
+        app.calibrated_heights["slot_xy_offsets"] = {"Slot_5": {"X": -0.5, "Y": 1.0}}
+        slotwide_res = app._resolve_step_xy(step_s5_res, "Slot_5", "A1")
+        assert abs(slotwide_res[0] - 245.69) < 1e-4 and abs(slotwide_res[1] - 184.64) < 1e-4, f"Got {slotwide_res}"
+    finally:
+        app.calibrated_heights["slot_xy_offsets"] = {}
+        app.apply_default_deck_for_profile("machine_1_8x1000")
+
+    print("PASS: Per-Slot & Labware X/Y Offset adjustments and isolation verified!")
 
 
 if __name__ == "__main__":

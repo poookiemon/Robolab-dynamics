@@ -438,7 +438,8 @@ class Reservoir7Column(LabwareBase):
             return self.col_x[ci], self.center_y
         ox, oy = slot.origin_a1_xy
         front = slot.is_front_slot
-        return ox + 3.36 - (ci * 15.0), oy + (0.0 if front else 30.67)
+        dx = self.col_x[ci] - 105.60
+        return round(ox + dx, 2), round(oy + (0.0 if front else 36.0), 2)
 
     def get_rim_z(self, slot: 'DeckSlot') -> float:
         return 75.0
