@@ -479,11 +479,11 @@ def run_all_tests():
     app.switch_machine_profile("machine_1_8x1000")
     m1_deck = {s: getattr(lw, "source_file", "") for s, lw in app.lims.deck_labware.items()}
     assert m1_deck == {
-        "Slot_3": "myriamed_48_well.json",
-        "Slot_4": "tip_rack_1000ul.json",
-        "Slot_5": "myriamed_48_well.json",
-        "Slot_6": "reservoir_7_column.json",
-    }, f"Expected Machine 1 default deck, got {m1_deck}"
+        "Slot_3": "tip_rack_1000ul.json",
+        "Slot_4": "myriamed_48_well.json",
+        "Slot_5": "reservoir_7_column.json",
+        "Slot_6": "waste_trough.json",
+    }, f"Expected Machine 1 Ca2+ Curve default deck, got {m1_deck}"
 
     app.switch_machine_profile("machine_2_1_10ul")
     m2_deck = {s: getattr(lw, "source_file", "") for s, lw in app.lims.deck_labware.items()}

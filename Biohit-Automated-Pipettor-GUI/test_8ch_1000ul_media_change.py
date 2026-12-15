@@ -71,6 +71,7 @@ def test_head_reconfigure():
 def simulate_all_8ch_media_change(app: LIMSMasterApp, name: str, steps, loaded_cols):
     print(f"\n--- Simulating All 8 Channels Variant: {name} ({len(steps)} steps) ---")
     lw_dir = app.get_labware_dir()
+    app.switch_pipettor_head(True, quiet=True)
     for empty_s in ("Slot_1", "Slot_2"):
         app.lims.deck_labware.pop(empty_s, None)
     for s_name, lw_file in {
@@ -83,7 +84,6 @@ def simulate_all_8ch_media_change(app: LIMSMasterApp, name: str, steps, loaded_c
         app.lims.deck_labware[s_name] = Labware(lp)
         app.lims.deck_labware[s_name].source_file = lw_file
     app.sync_deck_manager()
-    app.switch_pipettor_head(True, quiet=True)
     app.eight_ch_cal_offset = {"X": 0.0, "Y": 0.0, "Z": 0.0}
 
     # Initialize Slot_4 96-socket rack state: True = tip standing in socket
@@ -184,6 +184,7 @@ def simulate_all_8ch_media_change(app: LIMSMasterApp, name: str, steps, loaded_c
 def simulate_protocol_variant(app: LIMSMasterApp, name: str, steps, loaded_cols, pre_removed_tips=()):
     print(f"\n--- Simulating Variant: {name} ({len(steps)} steps) ---")
     lw_dir = app.get_labware_dir()
+    app.switch_pipettor_head(True, quiet=True)
     for empty_s in ("Slot_1", "Slot_2"):
         app.lims.deck_labware.pop(empty_s, None)
     for s_name, lw_file in {
@@ -196,7 +197,6 @@ def simulate_protocol_variant(app: LIMSMasterApp, name: str, steps, loaded_cols,
         app.lims.deck_labware[s_name] = Labware(lp)
         app.lims.deck_labware[s_name].source_file = lw_file
     app.sync_deck_manager()
-    app.switch_pipettor_head(True, quiet=True)
     app.eight_ch_cal_offset = {"X": 0.0, "Y": 0.0, "Z": 0.0}
 
     # Initialize Slot_4 96-socket rack state: True = tip standing in socket

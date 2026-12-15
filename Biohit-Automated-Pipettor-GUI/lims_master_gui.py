@@ -10368,11 +10368,11 @@ class LIMSMasterApp:
             Slot_3: generic_96_well_plate.json (96-Well Drug Plate)
             Slot_4: tip_rack_1000ul.json (Tips)
             Slot_5: generic_96_well_plate.json (Target 96-Well Plate)
-        - Machine 1 (8×1000 µL):
-            Slot_3: myriamed_48_well.json (EHM Plate)
-            Slot_4: tip_rack_1000ul.json (Tips)
-            Slot_5: myriamed_48_well.json (EHM Plate)
-            Slot_6: reservoir_7_column.json (7-Well Reservoir)
+        - Machine 1 (8×1000 µL) [Ca2+ Curve FOC48 default]:
+            Slot_3: tip_rack_1000ul.json (Tips)
+            Slot_4: myriamed_48_well.json (EHM Plate)
+            Slot_5: reservoir_7_column.json (7-Column Reservoir)
+            Slot_6: waste_trough.json (Waste Trough)
         - Machine 2 (1–10 µL):
             Slot_3: generic_96_well_plate.json (96-Well Plate)
             Slot_4: tip_rack_1000ul.json (Tips)
@@ -10408,10 +10408,10 @@ class LIMSMasterApp:
             }
         elif "1000" in pid or "machine_1" in pid:
             default_map = {
-                "Slot_3": "myriamed_48_well.json",
-                "Slot_4": "tip_rack_1000ul.json",
-                "Slot_5": "myriamed_48_well.json",
-                "Slot_6": "reservoir_7_column.json",
+                "Slot_3": "tip_rack_1000ul.json",
+                "Slot_4": "myriamed_48_well.json",
+                "Slot_5": "reservoir_7_column.json",
+                "Slot_6": "waste_trough.json",
             }
         else:
             default_map = {
