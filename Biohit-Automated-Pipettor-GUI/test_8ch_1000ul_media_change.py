@@ -624,16 +624,38 @@ def test_ca2_curve_foc48(app):
         assert sleeps.count(0.5) >= 90 and sleeps.count(0.5) < 120, f"Expected 45s wait override (~90x0.5s), got {sleeps.count(0.5)}x0.5s"
         # Wait + FOC48 parked at safety origin (0,0,0)
         assert (0.0, 0.0, 0.0) in xy_moves
-        # Slot_3 tips (242.14, 84.58), Slot_4 EHM (105.95, 84.39, Z=35.48), Slot_5 res (246.19, 183.64, Z=90.42), Slot_6 waste (63.9, 186.75, Z=8.37)
-        assert (242.14, 84.58, 0.0) in xy_moves, f"Expected Slot_3 tip pickup (242.14, 84.58), got {xy_moves}"
+        # Slot_3 tips (243.20, 84.58), Slot_4 EHM (105.95, 84.39, Z=35.48), Slot_5 res (246.19, 183.64, Z=90.42), Slot_6 waste (63.9, 186.75, Z=8.37)
+        assert (243.20, 84.58, 0.0) in xy_moves, f"Expected Slot_3 tip pickup (243.20, 84.58), got {xy_moves}"
         assert (105.95, 84.39, 0.0) in xy_moves, f"Expected Slot_4 EHM A1 (105.95, 84.39), got {xy_moves}"
         assert (246.19, 183.64, 0.0) in xy_moves
         assert (63.9, 186.75, 0.0) in xy_moves
         assert 90.42 in [round(z, 2) for z in mock_hw.z_moves]
         assert 35.48 in [round(z, 2) for z in mock_hw.z_moves]
+        assert 12.97 not in [round(z, 2) for z in mock_hw.z_moves], f"Must NEVER drop to 12.97mm (tip_rack Z): {mock_hw.z_moves}"
         assert 8.37 in [round(z, 2) for z in mock_hw.z_moves]
         # Clean reset after run completes
         assert app.run_foc_experiment is None and app.run_incubate_wait_override_sec is None
+
+        # Regression test: Even if Machine 2 deck (Slot_3 96-plate, Slot_4 tip_rack) was active prior to run,
+        # running Ca2+ Curve slice auto-reconciles labware & profile so Slot_3=243.20 and Slot_4 Z=35.48 (never 243.81 or 12.97mm)
+        app.switch_machine_profile("machine_2_1_10ul", save_to_disk=False)
+        app.session_tip_tracker.clear()
+        xy_moves.clear()
+        mock_hw.z_moves.clear()
+        app._worker_has_tip = False
+        app.has_tip_var.set(False)
+        app.workflow_sequence = test_slice[:4]
+        app.switch_pipettor_head("8-Channel Multi (8×1000 µL)", quiet=True)
+        # Intentionally corrupt deck back to Machine 2 layout before run_sequence to test run_sequence guard
+        for s_bad, f_bad in (("Slot_3", "generic_96_well_plate.json"), ("Slot_4", "tip_rack_1000ul.json")):
+            bad_lw = Labware(os.path.join(app.get_labware_dir(), f_bad))
+            bad_lw.source_file = f_bad
+            app.lims.deck_labware[s_bad] = bad_lw
+        app.sync_deck_manager()
+        app.run_sequence()
+        assert (243.20, 84.58, 0.0) in xy_moves, f"Guard failed on Slot_3 tip X: {xy_moves}"
+        assert 35.48 in [round(z, 2) for z in mock_hw.z_moves], f"Guard failed on Slot_4 EHM Z: {mock_hw.z_moves}"
+        assert 12.97 not in [round(z, 2) for z in mock_hw.z_moves], f"Stale tip_rack Z=12.97mm leaked: {mock_hw.z_moves}"
     finally:
         _time.sleep = orig_sleep
         foc_automation.execute_foc48_measurement = orig_exec_foc

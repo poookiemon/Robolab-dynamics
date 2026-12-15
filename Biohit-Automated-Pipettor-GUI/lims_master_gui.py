@@ -101,7 +101,7 @@ class LIMSMasterApp:
 
         # Multi-Machine Profile Manager & Calibration Heights Isolation
         self.profile_manager = MachineProfileManager
-        self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_2_1_10ul"
+        self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_1_8x1000"
 
         prof_cfg = (PROFILE_CONFIGS or {}).get(self.active_profile_id, {})
         is_multi = prof_cfg.get("is_multichannel", True if ("8x" in self.active_profile_id or "10ul" in self.active_profile_id) else False)
@@ -3489,12 +3489,12 @@ class LIMSMasterApp:
                 "Drug Addition to EHM Plates (7.5 µL) + Mix": lambda: self.action_load_300ul_drug_addition(7.5),
                 "Drug Addition to EHM Plates (5.0 µL) + Mix": lambda: self.action_load_300ul_drug_addition(5.0),
             }
-        else:  # Fallback: 8-Channel Multi (8×1000 µL) [Media Change]
+        else:  # Fallback: 8-Channel Multi (8×1000 µL) [Ca2+ Curve / Media Change]
             return {
-                "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
-                "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
                 "Ca2+ Curve (8 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(8.0),
                 "Ca2+ Curve (7 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(7.0),
+                "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
+                "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
                 "Test Slot 5 Media Removal (Col 3 Tips ➔ Return Col 1)": self.action_load_slot5_media_removal_test,
             }
 
@@ -6994,7 +6994,7 @@ class LIMSMasterApp:
                             return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
                         return (105.63 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     if slot_name == "Slot_3" and is_m1_8x1000 and not is_10ul:
-                        return round((242.14 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
+                        return round((243.20 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
                     if is_10ul:
                         return (ox - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     return (ox - (c_idx * 9.0)) + learned_dx, (oy + (r_idx * 9.0)) + learned_dy
@@ -8924,10 +8924,41 @@ class LIMSMasterApp:
                 self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
             self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
         else:
+            # Ensure incompatible deck labware (e.g. a tip_rack left on Slot_4 EHM causing Z=12.97mm, or a plate96
+            # left on Slot_3 Tip Rack causing X=243.81mm) is reconciled against step-declared labware before running
+            lw_dir = self.get_labware_dir()
+            reconciled_any = False
+            for st in self.workflow_sequence:
+                s_slot = st.get("slot", "")
+                s_lw_file = st.get("labware", "")
+                if not s_slot or not s_lw_file or not s_slot.startswith("Slot_"):
+                    continue
+                lp = os.path.join(lw_dir, s_lw_file)
+                if not os.path.exists(lp):
+                    continue
+                cur_lw = self.lims.deck_labware.get(s_slot)
+                cur_kind = self._lw_kind(cur_lw)
+                decl_lw = Labware(lp)
+                decl_lw.source_file = s_lw_file
+                decl_kind = self._lw_kind(decl_lw)
+                is_reservoir_swap = (cur_kind in ("reservoir_6", "reservoir_7")) and (decl_kind in ("reservoir_6", "reservoir_7"))
+                if cur_lw is None or (cur_kind != decl_kind and not is_reservoir_swap):
+                    self.lims.deck_labware[s_slot] = decl_lw
+                    if s_slot not in self.placed_slots:
+                        self.placed_slots.append(s_slot)
+                    reconciled_any = True
+            if reconciled_any:
+                self.sync_deck_manager()
+                if hasattr(self, "draw_deck"):
+                    try:
+                        self.draw_deck()
+                    except Exception:
+                        pass
+
             needs_8ch = any(s.get('eight_ch_symmetric') for s in self.workflow_sequence) or ("10ul" in getattr(self, "active_profile_id", ""))
             max_seq_vol = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=0.0)
-            target_8ch_label = "8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else (
-                "8-Channel Multi (8×1000 µL)" if max_seq_vol > 50.0 else True
+            target_8ch_label = "8-Channel Multi (8×1000 µL)" if max_seq_vol > 50.0 else (
+                "8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else True
             )
             if needs_8ch and (not self.lims.pipettor.multichannel or (max_seq_vol > 50.0 and "1000" not in getattr(self, "active_profile_id", ""))):
                 prev_deck_files = {
@@ -9127,18 +9158,28 @@ class LIMSMasterApp:
                     if mode == "manual":
                         target_x, target_y, target_z = step.get('x', 0.0), step.get('y', 0.0), step.get('z', 0.0)
                     elif slot_name in self.lims.deck_slots:
-                        if slot_name not in self.lims.deck_labware:
-                            req_lw = step.get('labware', '')
-                            if slot_name == "Slot_1" and req_lw == "tube_rack_2x6_2ml.json":
-                                req_lw = "reservoir_3_well.json"
+                        req_lw = step.get('labware', '')
+                        if slot_name == "Slot_1" and req_lw == "tube_rack_2x6_2ml.json":
+                            req_lw = "reservoir_3_well.json"
+                        cur_lw_obj = self.lims.deck_labware.get(slot_name)
+                        cur_lw_kind = self._lw_kind(cur_lw_obj)
+                        need_lw_mount = (cur_lw_obj is None)
+                        if not need_lw_mount:
+                            if action == "Pick Up Tip" and cur_lw_kind != "tip_rack":
+                                req_lw = req_lw or "tip_rack_1000ul.json"
+                                need_lw_mount = True
+                            elif action in ("Aspirate Media", "Dispense Media", "Mix Well") and cur_lw_kind == "tip_rack":
+                                req_lw = req_lw or ("myriamed_48_well.json" if slot_name == "Slot_4" else "")
+                                need_lw_mount = bool(req_lw)
+                        if need_lw_mount:
                             req_path = os.path.join(self.get_labware_dir(), req_lw) if req_lw else ''
                             if req_lw and os.path.exists(req_path):
                                 self.lims.deck_labware[slot_name] = Labware(req_path)
                                 self.lims.deck_labware[slot_name].source_file = req_lw
                                 if slot_name not in self.placed_slots: self.placed_slots.append(slot_name)
                                 self.sync_deck_manager()
-                                self.logger.info(f"{slot_name} was empty -> mounted protocol-declared {req_lw}.")
-                            elif action != "Discard Tip":
+                                self.logger.info(f"{slot_name} auto-mounted protocol-declared {req_lw} for '{action}'.")
+                            elif cur_lw_obj is None and action != "Discard Tip":
                                 self.ask_error_resolution(f"No labware assigned to {slot_name}. Assign one in the Deck tab.", i)
                                 continue
 
@@ -10379,7 +10420,7 @@ class LIMSMasterApp:
             Slot_5: myriamed_48_well.json (EHM Plate)
             Slot_6: myriamed_48_well.json (EHM Plate)
         """
-        pid = str(profile_id or getattr(self, "active_profile_id", "machine_2_1_10ul")).lower()
+        pid = str(profile_id or getattr(self, "active_profile_id", "machine_1_8x1000")).lower()
 
         grid_layout = [
             ("Slot_1", 135.2, 0.0, 127.8, 26.0),
@@ -10447,7 +10488,7 @@ class LIMSMasterApp:
         cal_path = self.get_calibration_path()
         if os.path.exists(cal_path):
             self._deserialize_workspace(cal_path)
-        self.apply_default_deck_for_profile(getattr(self, "active_profile_id", "machine_2_1_10ul"))
+        self.apply_default_deck_for_profile(getattr(self, "active_profile_id", "machine_1_8x1000"))
 
     def action_save_workflow_as(self):
         if not self.workflow_sequence: return

@@ -49,11 +49,19 @@ def run_all_tests():
     print("\n--- 1. Testing Multi-Machine Profile Architecture & Isolation ---")
     app = LIMSMasterApp(root)
 
-    # Verify Machine 2 is the default station
-    assert app.active_profile_id == "machine_2_1_10ul", f"Expected machine_2_1_10ul default, got {app.active_profile_id}"
-    print(f"PASS: Active station default is '{app.active_profile_id}' ({app.profile_manager.get_display_name(app.active_profile_id)}).")
+    # Verify Machine 1 (Ca2+ Curve FOC48 deck) is the default station on clean startup
+    assert app.active_profile_id == "machine_1_8x1000", f"Expected machine_1_8x1000 default, got {app.active_profile_id}"
+    boot_deck = {s: getattr(lw, "source_file", "") for s, lw in app.lims.deck_labware.items()}
+    assert boot_deck == {
+        "Slot_3": "tip_rack_1000ul.json",
+        "Slot_4": "myriamed_48_well.json",
+        "Slot_5": "reservoir_7_column.json",
+        "Slot_6": "waste_trough.json",
+    }, f"Expected Ca2+ Curve default boot deck, got {boot_deck}"
+    print(f"PASS: Active station default is '{app.active_profile_id}' ({app.profile_manager.get_display_name(app.active_profile_id)}) with Ca2+ Curve FOC48 deck.")
 
-    # Verify Machine 2 heights match Monday/Wednesday calibrations
+    # Switch to Machine 2 and verify heights match Monday/Wednesday calibrations
+    app.switch_machine_profile("machine_2_1_10ul", save_to_disk=False)
     m2_heights = app.calibrated_heights
     assert any(abs(float(m2_heights.get("tip_10ul_collar_z", 0.0)) - val) < 1e-4 for val in (63.96, 64.49, 64.97)), "M2 collar Z must be calibrated"
     assert abs(float(m2_heights.get("tip_10ul_limit_z", 0.0)) - 75.0) < 1e-4, "M2 limit Z must be 75.0mm"

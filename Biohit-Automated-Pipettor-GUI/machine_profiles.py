@@ -36,7 +36,7 @@ PROFILE_CONFIGS = {
     },
 }
 
-DEFAULT_PROFILE_ID = "machine_2_1_10ul"
+DEFAULT_PROFILE_ID = "machine_1_8x1000"
 
 
 def _find_roots():
@@ -56,7 +56,13 @@ class MachineProfileManager:
 
     @classmethod
     def get_id_file_paths(cls):
-        return [os.path.join(r, ".machine_id") for r in _find_roots()]
+        home_id = os.path.join(os.path.expanduser("~"), ".robolab_machine_id")
+        paths = [home_id]
+        for r in _find_roots():
+            p = os.path.join(r, ".machine_id")
+            if p not in paths:
+                paths.append(p)
+        return paths
 
     @classmethod
     def has_persisted_profile_id(cls) -> bool:
