@@ -6994,7 +6994,7 @@ class LIMSMasterApp:
                             return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
                         return (105.63 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     if slot_name == "Slot_3" and is_m1_8x1000 and not is_10ul:
-                        return round((243.14 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
+                        return round((242.14 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
                     if is_10ul:
                         return (ox - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     return (ox - (c_idx * 9.0)) + learned_dx, (oy + (r_idx * 9.0)) + learned_dy
