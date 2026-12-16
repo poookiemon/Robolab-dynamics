@@ -710,6 +710,74 @@ def test_ca2_curve_foc48(app):
 
     print("PASS: Per-Slot & Labware X/Y Offset adjustments and isolation verified!")
 
+    # 6. Verify FOC48 wait_for_foc_completion ignores unrelated Explorer/Save windows on desktop
+    import foc_automation as _fa
+    import time as _time2
+    orig_is_win = _fa.IS_WINDOWS
+    orig_u32 = _fa.user32
+    orig_is_proc = _fa.is_process_running
+    orig_find_wins = _fa.find_windows_by_title
+    orig_sleep2 = _time2.sleep
+    try:
+        desktop_windows = [
+            (9001, "FOC48_DATA", 9999),      # Unrelated Explorer folder
+            (9002, "Save Changes", 8888),    # Unrelated editor window
+            (101, "FOC48 Recording", 4242),  # Actual FOC48 window (same PID)
+        ]
+        polls = [0]
+
+        class _FakeUser32:
+            def IsWindow(self, h):
+                return any(hwnd == h for hwnd, _, _ in desktop_windows)
+
+            def IsWindowVisible(self, h):
+                return self.IsWindow(h)
+
+        def _fake_is_proc(pid):
+            polls[0] += 1
+            if polls[0] >= 2:
+                # FOC48 closes cleanly on 2nd poll while unrelated Explorer/Save remain open!
+                desktop_windows[:] = [w for w in desktop_windows if w[2] != 4242]
+                return False
+            return pid == 4242
+
+        def _fake_find_wins(sub, pid=None, exclude_pid=None, ignore_external_apps=False):
+            out = []
+            for hwnd, title, wpid in desktop_windows:
+                if sub.lower() not in title.lower():
+                    continue
+                if pid is not None and wpid != pid:
+                    continue
+                if exclude_pid is not None and wpid == exclude_pid:
+                    continue
+                out.append((hwnd, title))
+            return out
+
+        _fa.IS_WINDOWS = True
+        _fa.user32 = _FakeUser32()
+        _fa.is_process_running = _fake_is_proc
+        _fa.find_windows_by_title = _fake_find_wins
+        _time2.sleep = lambda s: None
+
+        logs = []
+        class _CapLog:
+            def info(self, m): logs.append(("INFO", m))
+            def warning(self, m): logs.append(("WARN", m))
+
+        ok_wait = _fa.wait_for_foc_completion(foc_pid=4242, main_hwnd=101, duration=0, save_time=1, logger=_CapLog())
+        assert ok_wait is True
+        assert polls[0] == 2, f"Expected immediate completion after FOC48 closed on poll 2, got {polls[0]} polls"
+        assert any("finished recording, saved data" in m for _, m in logs), f"Expected clean finish log, got {logs}"
+        assert not any("Timeout" in m for _, m in logs), f"Must NOT time out on unrelated desktop windows: {logs}"
+    finally:
+        _fa.IS_WINDOWS = orig_is_win
+        _fa.user32 = orig_u32
+        _fa.is_process_running = orig_is_proc
+        _fa.find_windows_by_title = orig_find_wins
+        _time2.sleep = orig_sleep2
+
+    print("PASS: FOC48 completion detection strictly ignores unrelated Explorer/'Save' windows!")
+
 
 if __name__ == "__main__":
     main()
