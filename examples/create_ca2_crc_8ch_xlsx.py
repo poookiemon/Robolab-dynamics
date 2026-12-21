@@ -126,7 +126,36 @@ RESERVOIR_BY_CONC: Dict[float, Tuple[int, str]] = {
     0.0: (1, "calcium-free DMEM (0 mM Ca2+)"),
     1.8: (2, "alpha-MEM + 1.8 mM Ca2+"),
     7.0: (3, "alpha-MEM + 7 mM Ca2+"),
+    8.0: (3, "alpha-MEM + 8 mM Ca2+"),
 }
+
+# 7 mM high-Ca fallback table (matching steps 1..24 for 7.0 mM alpha-MEM)
+STEPS_7MM: List[Dict[str, Any]] = [
+    {"row": 3, "step": 1, "ist_mm": 1.8, "change_mm": -1.2, "soll_mm": 0.6, "res_conc_mm": 0.0, "vol_ul": 500.0},
+    {"row": 4, "step": 2, "ist_mm": 0.6, "change_mm": -0.4, "soll_mm": 0.2, "res_conc_mm": 0.0, "vol_ul": 500.0},
+    {"row": 5, "step": 3, "ist_mm": 0.2, "change_mm": 0.1, "soll_mm": 0.3, "res_conc_mm": 1.8, "vol_ul": 46.875},
+    {"row": 6, "step": 4, "ist_mm": 0.3, "change_mm": 0.1, "soll_mm": 0.4, "res_conc_mm": 1.8, "vol_ul": 50.0},
+    {"row": 7, "step": 5, "ist_mm": 0.4, "change_mm": 0.1, "soll_mm": 0.5, "res_conc_mm": 1.8, "vol_ul": 53.571},
+    {"row": 8, "step": 6, "ist_mm": 0.5, "change_mm": 0.1, "soll_mm": 0.6, "res_conc_mm": 1.8, "vol_ul": 57.692},
+    {"row": 9, "step": 7, "ist_mm": 0.6, "change_mm": 0.1, "soll_mm": 0.7, "res_conc_mm": 1.8, "vol_ul": 62.5},
+    {"row": 10, "step": 8, "ist_mm": 0.7, "change_mm": 0.1, "soll_mm": 0.8, "res_conc_mm": 1.8, "vol_ul": 68.182},
+    {"row": 11, "step": 9, "ist_mm": 0.8, "change_mm": 0.1, "soll_mm": 0.9, "res_conc_mm": 1.8, "vol_ul": 75.0},
+    {"row": 12, "step": 10, "ist_mm": 0.9, "change_mm": 0.1, "soll_mm": 1.0, "res_conc_mm": 1.8, "vol_ul": 83.333},
+    {"row": 13, "step": 11, "ist_mm": 1.0, "change_mm": 0.1, "soll_mm": 1.1, "res_conc_mm": 1.8, "vol_ul": 93.75},
+    {"row": 14, "step": 12, "ist_mm": 1.1, "change_mm": 0.1, "soll_mm": 1.2, "res_conc_mm": 1.8, "vol_ul": 107.143},
+    {"row": 15, "step": 13, "ist_mm": 1.2, "change_mm": 0.2, "soll_mm": 1.4, "res_conc_mm": 7.0, "vol_ul": 25.862},
+    {"row": 16, "step": 14, "ist_mm": 1.4, "change_mm": 0.2, "soll_mm": 1.6, "res_conc_mm": 7.0, "vol_ul": 26.786},
+    {"row": 17, "step": 15, "ist_mm": 1.6, "change_mm": 0.2, "soll_mm": 1.8, "res_conc_mm": 7.0, "vol_ul": 27.778},
+    {"row": 18, "step": 16, "ist_mm": 1.8, "change_mm": 0.2, "soll_mm": 2.0, "res_conc_mm": 7.0, "vol_ul": 28.846},
+    {"row": 19, "step": 17, "ist_mm": 2.0, "change_mm": 0.5, "soll_mm": 2.5, "res_conc_mm": 7.0, "vol_ul": 75.0},
+    {"row": 20, "step": 18, "ist_mm": 2.5, "change_mm": 0.5, "soll_mm": 3.0, "res_conc_mm": 7.0, "vol_ul": 83.333},
+    {"row": 21, "step": 19, "ist_mm": 3.0, "change_mm": 0.5, "soll_mm": 3.5, "res_conc_mm": 7.0, "vol_ul": 93.75},
+    {"row": 22, "step": 20, "ist_mm": 3.5, "change_mm": 0.5, "soll_mm": 4.0, "res_conc_mm": 7.0, "vol_ul": 107.143},
+    {"row": 23, "step": 21, "ist_mm": 4.0, "change_mm": 0.5, "soll_mm": 4.5, "res_conc_mm": 7.0, "vol_ul": 125.0},
+    {"row": 24, "step": 22, "ist_mm": 4.5, "change_mm": 0.5, "soll_mm": 5.0, "res_conc_mm": 7.0, "vol_ul": 150.0},
+    {"row": 25, "step": 23, "ist_mm": 5.0, "change_mm": -1.7, "soll_mm": 3.3, "res_conc_mm": 0.0, "vol_ul": 255.0},
+    {"row": 26, "step": 24, "ist_mm": 3.3, "change_mm": -1.5, "soll_mm": 1.8, "res_conc_mm": 0.0, "vol_ul": 340.909},
+]
 
 # Plate specs (48-well Myriamed): working 750 uL, dead 250 uL -> max removal 500 uL.
 PLATE_WORKING_VOL_UL: float = 750.0
@@ -144,7 +173,22 @@ TIP_LABWARE = "tip_rack_1000ul.json"
 RESERVOIR_7_LABWARE = "reservoir_7_column.json"
 RESERVOIR_3_LABWARE = "reservoir_3_well.json"
 
-# Deck lanes: (slot, well, labware, kind, usable_ml); kind in {"r1","r2","r3","waste"}.
+WASTE_TROUGH_LABWARE = "waste_trough.json"
+DEFAULT_WAIT_SEC: int = 180
+
+# Lab slots for FOC48 Ca2+ Curve (Slot_1/Slot_2 empty, Slot_3..6 active):
+#   Slot_3 = tips, Slot_4 = 48-well EHM (imaging), Slot_5 = 7-col reservoir (30 mL usable/lane),
+#   Slot_6 = open waste trough (liquid waste + final tip ejection)
+FOC48_DECK_LANES: List[Tuple[str, str, str, str, float]] = [
+    ("Slot_5", "A1", RESERVOIR_7_LABWARE, "r1", 30.0),
+    ("Slot_5", "A2", RESERVOIR_7_LABWARE, "r1", 30.0),
+    ("Slot_5", "A3", RESERVOIR_7_LABWARE, "r1", 30.0),
+    ("Slot_5", "A4", RESERVOIR_7_LABWARE, "r2", 30.0),
+    ("Slot_5", "A5", RESERVOIR_7_LABWARE, "r2", 30.0),
+    ("Slot_5", "A6", RESERVOIR_7_LABWARE, "r3", 30.0),
+    ("Slot_5", "A7", RESERVOIR_7_LABWARE, "r3", 30.0),
+    ("Slot_6", "A1", WASTE_TROUGH_LABWARE, "waste", 1000.0),
+]
 DECK_LANES: List[Tuple[str, str, str, str, float]] = [
     ("Slot_6", "A1", RESERVOIR_7_LABWARE, "r1", 40.0),
     ("Slot_6", "A2", RESERVOIR_7_LABWARE, "r1", 40.0),
@@ -550,6 +594,198 @@ def build_protocol_dict(xlsx_path: str = DEFAULT_XLSX, sheet: str = DEFAULT_SHEE
     }
 
 
+def _mix_well(slot: str, well: str, mix_cycles: int, mix_volume: float, label: str) -> Dict[str, Any]:
+    return {
+        "action": "Mix Well",
+        "mode": "auto",
+        "slot": slot,
+        "well": well,
+        "volume": float(mix_volume),
+        "labware": PLATE_LABWARE,
+        "eight_ch_symmetric": True,
+        "mounted_channels": "A-H",
+        "mix_cycles": int(mix_cycles),
+        "mix_volume": float(mix_volume),
+        "track_liquid": False,
+        "label": label,
+    }
+
+
+def build_ca2_curve_foc48_protocol(
+    high_ca_mm: float = 8.0,
+    wait_sec: int = DEFAULT_WAIT_SEC,
+    mix_cycles: int = MIX_CYCLES,
+    mix_vol_ul: float = MIX_VOL_UL,
+    well_vol_ul: float = PLATE_WORKING_VOL_UL,
+    dead_vol_ul: float = PLATE_DEAD_VOL_UL,
+    max_change_ul: Optional[float] = None,
+    xlsx_path: str = DEFAULT_XLSX,
+    sheet: str = DEFAULT_SHEET,
+    output_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build Machine 1 (8x1000 uL) Ca2+ Curve protocol with Wait + FOC48 on Slots 3-6.
+
+    Deck layout:
+      - Slot_3: 1000 uL tip rack (single 8-tip pickup at A1, kept mounted for the run)
+      - Slot_4: Myriamed 48-well EHM plate (imaging slot)
+      - Slot_5: 7-column reservoir (A1-A3 = 0 mM, A4-A5 = 1.8 mM, A6-A7 = high_ca_mm)
+      - Slot_6: Open waste trough (liquid waste + final 8-tip discard at Z=8.37mm)
+    """
+    high_key = round(float(high_ca_mm), 1)
+    if high_key == 8.0:
+        cfg, raw_steps = read_table(xlsx_path, sheet)
+    elif high_key == 7.0:
+        cfg = {"xlsx": xlsx_path, "sheet": sheet, "max_change_ul": 150.0, "reservoirs": []}
+        raw_steps = [dict(r) for r in STEPS_7MM]
+    else:
+        raise ValueError(f"Unsupported high_ca_mm={high_ca_mm!r}; expected 7.0 or 8.0")
+
+    plan, skipped = plan_from_table(cfg, raw_steps, well_vol_ul, dead_vol_ul, max_change_ul)
+    mc = float(max_change_ul if max_change_ul is not None else (cfg.get("max_change_ul") or 150.0))
+    alloc = LaneAllocator(FOC48_DECK_LANES)
+    n = len(plan)
+    steps: List[Dict[str, Any]] = []
+
+    steps.append({
+        "action": "Pick Up Tip",
+        "mode": "auto",
+        "slot": "Slot_3",
+        "well": "A1",
+        "volume": 0.0,
+        "labware": TIP_LABWARE,
+        "eight_ch_symmetric": True,
+        "tip_offset_rows": 0,
+        "mounted_channels": "A-H",
+        "label": f"[PICK 8-CH] Slot_3 Col 1 (A1-H1) | Ca2+ Curve ({high_key:g} mM High-Ca, {n} steps)",
+    })
+
+    for i, st in enumerate(plan, 1):
+        v = float(st["vol_ul"])
+        res_label = f"Res {st['reservoir_no']} [{st['res_conc_mm']:g} mM]"
+        tag = f"[Ca Curve {i}/{n} (Step {st['step']})] {st['from_mm']:g}->{st['soll_mm']:g} mM"
+
+        # 1. Removal: pool across Slot_4 columns up to 1000 uL/ch, dispense into Slot_6 waste trough
+        pool = max(1, min(N_COLS, int(TIP_CAPACITY_UL // v)))
+        for g in range(0, N_COLS, pool):
+            group = list(range(g + 1, min(g + pool, N_COLS) + 1))
+            for col in group:
+                steps.append(_aspirate(
+                    "Slot_4", f"A{col}", v, PLATE_LABWARE,
+                    f"{tag} REMOVE {v:g} uL from Slot_4 Col {col} (pooled {len(group) * v:g} uL/ch)",
+                    no_air_cushion=True,
+                ))
+            for lane, ch_vol in alloc.draw("waste", len(group) * v):
+                steps.append(_dispense(
+                    lane["slot"], lane["well"], ch_vol, lane["labware"],
+                    f"{tag} WASTE {ch_vol:g} uL/ch -> Slot_6 Waste Trough (Cols {group[0]}-{group[-1]})",
+                ))
+
+        # 2. Addition: aspirate 6*s from Slot_5 7-col reservoir -> multi-dispense s across Slot_4 Cols 1..6
+        for s in st["strokes"]:
+            for lane, ch_vol in alloc.draw(st["reservoir_kind"], N_COLS * s):
+                steps.append(_aspirate(
+                    lane["slot"], lane["well"], ch_vol, lane["labware"],
+                    f"{tag} ASPIRATE {ch_vol:g} uL/ch from Slot_5 {lane['well']} [{res_label}] -> 6x{s:g} uL",
+                ))
+            for col in range(1, N_COLS + 1):
+                last = (col == N_COLS)
+                steps.append(_dispense(
+                    "Slot_4", f"A{col}", s, PLATE_LABWARE,
+                    f"{tag} MULTI-DISPENSE {col}/{N_COLS} {s:g} uL -> Slot_4 Col {col}",
+                    no_blowout=not last,
+                ))
+
+        # 3. Mix on the way back (Cols 6 -> 1)
+        if mix_cycles > 0:
+            for col in range(N_COLS, 0, -1):
+                steps.append(_mix_well(
+                    "Slot_4", f"A{col}", mix_cycles, mix_vol_ul,
+                    f"{tag} MIX WAY BACK Col {col} [{mix_cycles}x {mix_vol_ul:g} uL]",
+                ))
+
+        # 4. Wait & FOC48 measurement (head parks at 0,0,0 automatically)
+        steps.append({
+            "action": "System: Incubate (Wait)",
+            "mode": "auto",
+            "slot": "Slot_4",
+            "well": "A1",
+            "volume": float(wait_sec),
+            "label": f"[WAIT {i}/{n}] Incubate {wait_sec}s before FOC48 ({st['soll_mm']:g} mM Ca2+)",
+        })
+        steps.append({
+            "action": "System: FOC48 Measurement",
+            "mode": "auto",
+            "slot": "Slot_4",
+            "well": "",
+            "volume": 0.0,
+            "label": f"[FOC48 {i}/{n}] Measure EHM at {st['soll_mm']:g} mM Ca2+",
+        })
+
+    steps.append({
+        "action": "Discard Tip",
+        "mode": "auto",
+        "slot": "Slot_6",
+        "well": "A1",
+        "volume": 0.0,
+        "labware": WASTE_TROUGH_LABWARE,
+        "eight_ch_symmetric": True,
+        "mounted_channels": "A-H",
+        "discard_z_override": 8.37,
+        "label": "[DROP 8-CH] Eject Ca2+ Curve Tips -> Slot_6 Open Waste Trough",
+    })
+
+    if output_name is None:
+        output_name = f"ca2_curve_8ch_1000ul_{int(high_key)}mM_foc48.json"
+
+    per_plate_ml = {k: round(sum(s["vol_ul"] for s in plan if s["reservoir_kind"] == k)
+                             * N_COLS * 8 / 1000.0, 2)
+                    for k in ("r1", "r2", "r3")}
+    waste_ml = round(sum(s["vol_ul"] for s in plan) * N_COLS * 8 / 1000.0, 2)
+
+    return {
+        "name": output_name[:-5] if output_name.endswith(".json") else output_name,
+        "description": (
+            f"Machine 1 (8x1000 uL) Ca2+ Curve ({high_key:g} mM high-Ca) + {wait_sec}s Wait + FOC48 "
+            f"(Slots 3-6: Tips S3, EHM S4, 7-Col Res S5, Waste Trough S6)."
+        ),
+        "target_head": "Machine 1 - 8x1000 uL",
+        "deck_setup": {
+            "Slot_3": TIP_LABWARE,
+            "Slot_4": PLATE_LABWARE,
+            "Slot_5": RESERVOIR_7_LABWARE,
+            "Slot_6": WASTE_TROUGH_LABWARE,
+        },
+        "metadata": {
+            "assay": f"Ca2+ Curve ({high_key:g} mM) + Wait + FOC48",
+            "high_ca_mm": high_key,
+            "wait_sec": int(wait_sec),
+            "plate_working_vol_ul": well_vol_ul,
+            "plate_dead_vol_ul": dead_vol_ul,
+            "max_change_ul": mc,
+            "mix_cycles": mix_cycles,
+            "mix_vol_ul": mix_vol_ul,
+            "n_columns": N_COLS,
+            "plates": ["Slot_4"],
+            "reservoir_consumption_ml_per_plate": per_plate_ml,
+            "waste_ml_per_plate": waste_ml,
+            "steps": [
+                {
+                    "sheet_row": s["row"], "sheet_step": s["step"],
+                    "ist_mm": s["ist_mm"], "soll_mm": s["soll_mm"],
+                    "from_mm": round(s["from_mm"], 6), "achieved_mm": round(s["achieved_mm"], 6),
+                    "col_L_reservoir_conc_mm": s["res_conc_mm"],
+                    "reservoir": s["reservoir_no"], "medium": s["medium"],
+                    "exchange_ul_per_well": s["vol_ul"], "strokes": s["strokes"],
+                }
+                for s in plan
+            ],
+            "skipped_hold_steps": [{"sheet_step": s["step"], "vol_ul": s["vol_ul"]} for s in skipped],
+            "eight_ch_symmetric": True,
+        },
+        "steps": steps,
+    }
+
+
 # =============================================================================
 # SAVE
 # =============================================================================
@@ -607,17 +843,32 @@ def main() -> None:
                         help=f"48-well working volume per well in uL (default {PLATE_WORKING_VOL_UL:g}).")
     parser.add_argument("--dead-vol", type=float, default=PLATE_DEAD_VOL_UL,
                         help=f"48-well dead volume per well in uL (default {PLATE_DEAD_VOL_UL:g}).")
+    parser.add_argument("--foc48-layout", action="store_true",
+                        help="Generate Slots 3-6 Ca2+ Curve + Wait + FOC48 protocol (Tips S3, EHM S4, Res S5, Waste S6).")
+    parser.add_argument("--high-ca", type=float, default=8.0,
+                        help="High-Ca reservoir concentration in mM for --foc48-layout (8.0 or 7.0, default 8.0).")
+    parser.add_argument("--wait-sec", type=int, default=DEFAULT_WAIT_SEC,
+                        help=f"Incubation wait seconds before each FOC48 scan (default {DEFAULT_WAIT_SEC}).")
     parser.add_argument("--output", default=None,
                         help="Output JSON filename (default: <xlsx basename>.json).")
     args = parser.parse_args()
 
     try:
-        protocol = build_protocol_dict(
-            xlsx_path=args.xlsx, sheet=args.sheet, process_plate2=args.plate2,
-            mix_cycles=args.mix_cycles, mix_vol_ul=args.mix_vol,
-            well_vol_ul=args.well_vol, dead_vol_ul=args.dead_vol,
-            max_change_ul=args.max_change, output_name=args.output,
-        )
+        if args.foc48_layout:
+            protocol = build_ca2_curve_foc48_protocol(
+                high_ca_mm=args.high_ca, wait_sec=args.wait_sec,
+                mix_cycles=args.mix_cycles, mix_vol_ul=args.mix_vol,
+                well_vol_ul=args.well_vol, dead_vol_ul=args.dead_vol,
+                max_change_ul=args.max_change, xlsx_path=args.xlsx,
+                sheet=args.sheet, output_name=args.output,
+            )
+        else:
+            protocol = build_protocol_dict(
+                xlsx_path=args.xlsx, sheet=args.sheet, process_plate2=args.plate2,
+                mix_cycles=args.mix_cycles, mix_vol_ul=args.mix_vol,
+                well_vol_ul=args.well_vol, dead_vol_ul=args.dead_vol,
+                max_change_ul=args.max_change, output_name=args.output,
+            )
     except ValueError as e:
         parser.error(str(e))
 

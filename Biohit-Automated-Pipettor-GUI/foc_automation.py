@@ -124,7 +124,30 @@ def click_screen(x, y):
     user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
-def find_windows_by_title(target_substring):
+_IGNORED_EXTERNAL_WINDOW_CLASSES = {
+    "cabinetwclass",
+    "explorewclass",
+    "chrome_widgetwin_1",
+    "mozillawindowclass",
+    "applicationframewindow",
+    "consolewindowclass",
+    "cascadia_hosting_window_class",
+}
+
+
+def get_window_class(hwnd):
+    """Returns the Win32 window class name for the given HWND."""
+    if not IS_WINDOWS or not user32 or not ctypes or not hwnd:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buf, 256)
+        return buf.value.strip()
+    except Exception:
+        return ""
+
+
+def find_windows_by_title(target_substring, pid=None, exclude_pid=None, ignore_external_apps=False):
     """Returns a list of (hwnd, title) for visible top-level windows matching the substring."""
     if not IS_WINDOWS or not user32:
         return []
@@ -137,6 +160,14 @@ def find_windows_by_title(target_substring):
             user32.GetWindowTextW(hwnd, buf, 512)
             title = buf.value
             if target_substring.lower() in title.lower():
+                win_pid = get_window_pid(hwnd)
+                if pid is not None and win_pid != pid:
+                    return True
+                if exclude_pid is not None and win_pid == exclude_pid:
+                    return True
+                if ignore_external_apps and pid is None:
+                    if get_window_class(hwnd).lower() in _IGNORED_EXTERNAL_WINDOW_CLASSES:
+                        return True
                 found.append((hwnd, title))
         return True
 
@@ -329,7 +360,7 @@ def is_process_running(pid):
         kernel32.CloseHandle(h_proc)
 
 
-def handle_save_dialog(experiment_query="", logger=None, timeout=45.0, init_delay=5.0):
+def handle_save_dialog(experiment_query="", logger=None, timeout=45.0, init_delay=5.0, preferred_pid=None):
     """
     Waits for the FOC48 'Save' dialog to appear and stabilize, then:
       1. Selects the target Experiment in the left ListBox (e.g. [20260917b] or [20260917a]).
@@ -349,18 +380,28 @@ def handle_save_dialog(experiment_query="", logger=None, timeout=45.0, init_dela
     start_time = time.time()
     save_hwnd = None
     save_title = None
+    own_pid = os.getpid()
 
     log("[FOC48] Scanning for FOC48 'Save' dialog window...")
     while time.time() - start_time < timeout:
-        h = user32.FindWindowW(None, "Save")
-        if h and user32.IsWindowVisible(h):
-            save_hwnd = h
-            save_title = "Save"
-            break
+        if preferred_pid:
+            pref_cands = find_windows_by_title("Save", pid=preferred_pid)
+            exact_pref = [c for c in pref_cands if c[1].strip().lower() == "save"]
+            if exact_pref or pref_cands:
+                save_hwnd, save_title = (exact_pref or pref_cands)[0]
+                break
 
-        candidates = find_windows_by_title("Save")
-        if candidates:
-            save_hwnd, save_title = candidates[0]
+        h = user32.FindWindowW(None, "Save")
+        if h and user32.IsWindowVisible(h) and get_window_pid(h) != own_pid:
+            if get_window_class(h).lower() not in _IGNORED_EXTERNAL_WINDOW_CLASSES:
+                save_hwnd = h
+                save_title = "Save"
+                break
+
+        candidates = find_windows_by_title("Save", exclude_pid=own_pid, ignore_external_apps=True)
+        exact_cands = [c for c in candidates if c[1].strip().lower() == "save" or get_window_class(c[0]) == "#32770"]
+        if exact_cands:
+            save_hwnd, save_title = exact_cands[0]
             break
 
         time.sleep(0.5)
@@ -495,14 +536,27 @@ def wait_for_foc_completion(foc_pid=None, main_hwnd=None, duration=90, save_time
     start_time = time.time()
     last_log_time = start_time
     time.sleep(3.0)
+    own_pid = os.getpid()
 
     while time.time() - start_time < timeout:
         elapsed = time.time() - start_time
 
         pid_alive = is_process_running(foc_pid) if foc_pid else False
         main_alive = bool(main_hwnd and user32.IsWindow(main_hwnd) and user32.IsWindowVisible(main_hwnd))
-        save_windows = find_windows_by_title("Save")
-        foc_windows = find_windows_by_title("Initialize Buffer") + find_windows_by_title("FOC48")
+        if foc_pid:
+            # Scope window scans strictly to FOC48's own process so unrelated open folders/windows
+            # (e.g. File Explorer in 'FOC48_DATA', browsers, or editors) never hold up completion.
+            save_windows = find_windows_by_title("Save", pid=foc_pid)
+            foc_windows = find_windows_by_title("Initialize Buffer", pid=foc_pid) + find_windows_by_title("FOC48", pid=foc_pid)
+        else:
+            save_windows = [
+                w for w in find_windows_by_title("Save", exclude_pid=own_pid, ignore_external_apps=True)
+                if w[1].strip().lower() == "save"
+            ]
+            foc_windows = (
+                find_windows_by_title("Initialize Buffer", exclude_pid=own_pid, ignore_external_apps=True)
+                + find_windows_by_title("FOC48", exclude_pid=own_pid, ignore_external_apps=True)
+            )
 
         if not pid_alive and not main_alive and not save_windows and not foc_windows:
             if elapsed < duration * 0.5:
@@ -516,7 +570,14 @@ def wait_for_foc_completion(foc_pid=None, main_hwnd=None, duration=90, save_time
             return True
 
         if time.time() - last_log_time >= 15.0:
-            log(f"[FOC48] Optical measurement/save in progress... ({int(elapsed)}s elapsed)")
+            if elapsed > (float(duration) + float(save_time)):
+                win_titles = [t for _, t in (save_windows + foc_windows)]
+                log(
+                    f"[FOC48] Optical measurement/save in progress... ({int(elapsed)}s elapsed | "
+                    f"pid_alive={pid_alive}, main_alive={main_alive}, wins={win_titles})"
+                )
+            else:
+                log(f"[FOC48] Optical measurement/save in progress... ({int(elapsed)}s elapsed)")
             last_log_time = time.time()
 
         time.sleep(1.0)
@@ -574,7 +635,8 @@ def execute_foc48_measurement(plate_name="", logger=None):
         experiment_query=plate_name,
         logger=logger,
         timeout=45.0,
-        init_delay=5.0
+        init_delay=5.0,
+        preferred_pid=launched_proc.pid if launched_proc else None,
     )
     if not foc_pid and launched_proc:
         foc_pid = launched_proc.pid

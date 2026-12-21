@@ -101,7 +101,7 @@ class LIMSMasterApp:
 
         # Multi-Machine Profile Manager & Calibration Heights Isolation
         self.profile_manager = MachineProfileManager
-        self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_2_1_10ul"
+        self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_1_8x1000"
 
         prof_cfg = (PROFILE_CONFIGS or {}).get(self.active_profile_id, {})
         is_multi = prof_cfg.get("is_multichannel", True if ("8x" in self.active_profile_id or "10ul" in self.active_profile_id) else False)
@@ -155,6 +155,8 @@ class LIMSMasterApp:
             "tip_rack_discard_z": 40.50,
             "ehm_aspirate_z": 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 24.17,
             "ehm_dispense_z": 62.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 14.17,
+            "ehm_slot4_aspirate_z": 72.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 35.48,
+            "ehm_slot4_dispense_z": 62.35 if ("10ul" in self.active_profile_id or "300" in self.active_profile_id) else 25.48,
             "plate96_aspirate_z": 98.72 if "300" in self.active_profile_id else 78.40,
             "plate96_dispense_z": 98.72 if "300" in self.active_profile_id else 68.43,
             "plate96_dmso_dispense_z": 98.72 if "300" in self.active_profile_id else 68.43,
@@ -164,6 +166,7 @@ class LIMSMasterApp:
             "eight_ch_x_offset": 0.0,
             "eight_ch_y_offset": 0.0,
             "eight_ch_z_offset": 0.0,
+            "slot_xy_offsets": {},
         }
         for k, v in default_profile_heights.items():
             if k not in self.calibrated_heights:
@@ -320,9 +323,14 @@ class LIMSMasterApp:
         m8ch = tk.Menu(protocolmenu, tearoff=0)
         m8ch.add_command(label="🟢 Media Change (Plates 5 & 6 — 500 µL Dispense)", command=self.action_load_8ch_1000ul_media_change_protocol)
         m8ch.add_command(label="🟢 Fresh Media Only Multi-Dispense (22 steps)", command=self.action_load_8ch_fresh_media_only)
+        m8ch.add_separator()
+        m8ch.add_command(label="🔬 Ca2+ Curve (8 mM High-Ca) + Wait & FOC48", command=lambda: self.action_load_8ch_ca2_curve_foc48(8.0))
+        m8ch.add_command(label="🔬 Ca2+ Curve (7 mM High-Ca) + Wait & FOC48", command=lambda: self.action_load_8ch_ca2_curve_foc48(7.0))
+        m8ch.add_separator()
         m8ch.add_command(label="🧪 Test Slot 5 Media Removal (Col 3 Tips ➔ Return Col 1)", command=self.action_load_slot5_media_removal_test)
         m8ch.add_separator()
         m8ch.add_command(label="8-Channel Calibrated Heights & Depths...", command=self.action_open_8ch_height_settings)
+        m8ch.add_command(label="📐 Per-Slot & Labware X/Y Offsets...", command=self.action_open_slot_xy_offsets)
         protocolmenu.add_cascade(label="8-Channel Multi (8×1000 µL) [Media Change]", menu=m8ch)
 
         # Submenu 2: 300 µL Single-Channel [Prepping DMSO-Drug]
@@ -369,6 +377,7 @@ class LIMSMasterApp:
         hwmenu.add_command(label="Retract & Home Z-Axis Only (0 mm, Preserve Tip)", command=self.quick_safe_z)
         hwmenu.add_separator()
         hwmenu.add_command(label="📐 Slot Z-Verification Tool...", command=self.action_open_slot_z_verification)
+        hwmenu.add_command(label="📐 Per-Slot & Labware X/Y Offsets...", command=self.action_open_slot_xy_offsets)
         hwmenu.add_command(label="8-Channel Calibrated Heights & Depths...", command=self.action_open_8ch_height_settings)
         menubar.add_cascade(label="Hardware", menu=hwmenu)
 
@@ -3453,6 +3462,8 @@ class LIMSMasterApp:
             return {
                 "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
                 "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
+                "Ca2+ Curve (8 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(8.0),
+                "Ca2+ Curve (7 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(7.0),
                 "Test Slot 5 Media Removal (Col 3 Tips ➔ Return Col 1)": self.action_load_slot5_media_removal_test,
             }
         elif "1-10" in p_name or "8×10" in p_name or "10 µl" in p_name or ("10" in p_name and "1000" not in p_name):
@@ -3478,8 +3489,10 @@ class LIMSMasterApp:
                 "Drug Addition to EHM Plates (7.5 µL) + Mix": lambda: self.action_load_300ul_drug_addition(7.5),
                 "Drug Addition to EHM Plates (5.0 µL) + Mix": lambda: self.action_load_300ul_drug_addition(5.0),
             }
-        else:  # Fallback: 8-Channel Multi (8×1000 µL) [Media Change]
+        else:  # Fallback: 8-Channel Multi (8×1000 µL) [Ca2+ Curve / Media Change]
             return {
+                "Ca2+ Curve (8 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(8.0),
+                "Ca2+ Curve (7 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(7.0),
                 "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
                 "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
                 "Test Slot 5 Media Removal (Col 3 Tips ➔ Return Col 1)": self.action_load_slot5_media_removal_test,
@@ -3785,6 +3798,52 @@ class LIMSMasterApp:
             slot_descriptions=slot_descs,
             sequence=seq,
             on_confirm_callback=do_load
+        )
+
+    def action_load_8ch_ca2_curve_foc48(self, high_ca_mm: float = 8.0):
+        """Loads the 8x1000 uL Ca2+ Curve (8 mM or 7 mM high-Ca) + Wait & FOC48 protocol."""
+        self.switch_pipettor_head("8-Channel Multi (8×1000 µL)", quiet=True)
+        high_int = int(round(float(high_ca_mm)))
+        filename = f"ca2_curve_8ch_1000ul_{high_int}mM_foc48.json"
+        target_path = self.resolve_protocol_path(filename)
+        if not target_path:
+            messagebox.showerror("File Not Found", f"Could not locate {filename}")
+            return
+
+        r3_ml = "~28 mL" if high_int == 8 else "~36 mL"
+        waste_ml = "~138 mL" if high_int == 8 else "~146 mL"
+        deck_setup = {
+            "Slot_1": "(Empty / Clearance)",
+            "Slot_2": "(Empty / Clearance)",
+            "Slot_3": "tip_rack_1000ul.json",
+            "Slot_4": "myriamed_48_well.json",
+            "Slot_5": "reservoir_7_column.json",
+            "Slot_6": "waste_trough.json",
+        }
+        slot_descs = {
+            "Slot_1": "Empty clearance zone",
+            "Slot_2": "Empty clearance zone",
+            "Slot_3": "1000 µL Tip Rack (Col 1: 8 fresh tips kept mounted for the entire curve)",
+            "Slot_4": "EHM Plate (Myriamed 48-Well in FOC48 imaging slot, 5x 500 µL mix)",
+            "Slot_5": f"7-Col Media Reservoir (A1-A3: 0 mM [~77 mL]; A4-A5: 1.8 mM [~34 mL]; A6-A7: {high_int} mM [{r3_ml}])",
+            "Slot_6": f"Open Waste Trough ({waste_ml} liquid waste + final tip ejection at end)",
+        }
+        with open(target_path, "r") as f:
+            seq = json.load(f)
+
+        title = f"[8-CH] Ca2+ Curve ({high_int} mM High-Ca) + Wait & FOC48"
+
+        def do_load():
+            self._populate_workflow_from_sequence(seq, title)
+
+        self.show_protocol_deck_setup_modal(
+            protocol_name=title,
+            pipettor_mode="8-Channel Multi (8×1000 µL)",
+            is_multichannel=True,
+            deck_setup=deck_setup,
+            slot_descriptions=slot_descs,
+            sequence=seq,
+            on_confirm_callback=do_load,
         )
 
     # -------------------------------------------------------------------------
@@ -4769,6 +4828,7 @@ class LIMSMasterApp:
             if save_to_disk:
                 self.profile_manager.set_active_profile_id(profile_id)
             self.calibrated_heights = self.profile_manager.load_profile(profile_id)
+            self.calibrated_heights.setdefault("slot_xy_offsets", {})
             if "300" in profile_id:
                 if float(self.calibrated_heights.get("plate96_aspirate_z", 98.72)) in (78.4, 78.40, 97.52):
                     self.calibrated_heights["plate96_aspirate_z"] = 98.72
@@ -5275,6 +5335,8 @@ class LIMSMasterApp:
         fields = [
             ("ehm_aspirate_z", "EHM Old Media Removal (Inside Well):", "24.17"),
             ("ehm_dispense_z", "EHM Fresh Media Addition (1cm Above Bottom):", "14.17"),
+            ("ehm_slot4_aspirate_z", "EHM Plate on Slot 4 (FOC48 Inside Well):", "35.48"),
+            ("ehm_slot4_dispense_z", "EHM Plate on Slot 4 (1cm Above Bottom):", "25.48"),
             ("plate96_aspirate_z", "96-Well Plate Deep Aspirate / Mix Height:", "98.72"),
             ("plate96_dispense_z", "96-Well Plate Standard Dispense Height:", "98.72"),
             ("plate96_dmso_dispense_z", "96-Well DMSO Dispense Height (300µL Base / Mix Depth):", "98.72"),
@@ -5322,6 +5384,109 @@ class LIMSMasterApp:
             command=_save,
         ).pack(side=tk.RIGHT, padx=5)
         ttk.Button(btn_row, text="Cancel", command=top.destroy).pack(side=tk.RIGHT)
+
+    def action_open_slot_xy_offsets(self, parent_win=None):
+        """Open Per-Slot & Labware X/Y Offset editor and persist to active machine profile."""
+        host = parent_win if parent_win is not None else self.root
+        top = tk.Toplevel(host)
+        top.title("Per-Slot & Labware X/Y Offsets")
+        top.geometry("690x390")
+        top.transient(host)
+        top.grab_set()
+        try:
+            rx = host.winfo_rootx() + max(0, (host.winfo_width() - 690) // 2)
+            ry = host.winfo_rooty() + max(0, (host.winfo_height() - 390) // 2)
+            top.geometry(f"+{rx}+{ry}")
+        except Exception:
+            pass
+
+        offsets_map = dict(getattr(self, "calibrated_heights", {}).get("slot_xy_offsets") or {})
+        station = self.profile_manager.get_display_name(self.active_profile_id) if getattr(self, "profile_manager", None) else self.active_profile_id
+
+        hdr = tk.Frame(top, bg="#0d6efd", padx=14, pady=10)
+        hdr.pack(fill=tk.X)
+        tk.Label(hdr, text=f"📐 Per-Slot & Labware X/Y Offsets — {station}", font=("Arial", 11, "bold"), bg="#0d6efd", fg="white").pack(anchor="w")
+        tk.Label(
+            hdr,
+            text="+X = move left on deck grid | +Y = move back/down (e.g. +1.0 Y moves tips 1 mm farther back). Saved per machine.",
+            font=("Arial", 9),
+            bg="#0d6efd",
+            fg="#e7f1ff",
+        ).pack(anchor="w", pady=(2, 0))
+
+        body = ttk.Frame(top, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(body, text="Slot", font=("Arial", 9, "bold"), width=8).grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(body, text="Mounted Labware", font=("Arial", 9, "bold"), width=26).grid(row=0, column=1, sticky="w", pady=2)
+        ttk.Label(body, text="Scope", font=("Arial", 9, "bold"), width=18).grid(row=0, column=2, sticky="w", pady=2)
+        ttk.Label(body, text="ΔX (mm)", font=("Arial", 9, "bold"), width=10).grid(row=0, column=3, sticky="w", pady=2)
+        ttk.Label(body, text="ΔY (mm)", font=("Arial", 9, "bold"), width=10).grid(row=0, column=4, sticky="w", pady=2)
+        ttk.Separator(body, orient="horizontal").grid(row=1, column=0, columnspan=5, sticky="ew", pady=(2, 6))
+
+        rows_ui = {}
+        for r_idx, slot_name in enumerate([f"Slot_{i}" for i in range(1, 7)], start=2):
+            lw_obj = getattr(getattr(self, "lims", None), "deck_labware", {}).get(slot_name)
+            lw_src = str(getattr(lw_obj, "source_file", "") or "").strip()
+            spec_key = f"{slot_name}::{lw_src}" if lw_src else ""
+
+            if spec_key and spec_key in offsets_map:
+                init_entry = offsets_map[spec_key]
+                init_scope = "This Labware Only"
+            elif slot_name in offsets_map:
+                init_entry = offsets_map[slot_name]
+                init_scope = "All Labware on Slot"
+            else:
+                init_entry = {}
+                init_scope = "This Labware Only" if lw_src else "All Labware on Slot"
+
+            ttk.Label(body, text=slot_name.replace("_", " "), font=("Consolas", 9, "bold")).grid(row=r_idx, column=0, sticky="w", pady=4)
+            ttk.Label(body, text=lw_src or "(Empty)", font=("Arial", 9)).grid(row=r_idx, column=1, sticky="w", pady=4, padx=(0, 6))
+
+            scope_choices = ["This Labware Only", "All Labware on Slot"] if lw_src else ["All Labware on Slot"]
+            scope_var = tk.StringVar(value=init_scope if init_scope in scope_choices else scope_choices[0])
+            ttk.Combobox(body, textvariable=scope_var, values=scope_choices, state="readonly", width=18).grid(row=r_idx, column=2, sticky="w", pady=4, padx=(0, 8))
+
+            dx_var = tk.StringVar(value=f"{float(init_entry.get('X', 0.0) or 0.0):g}")
+            dy_var = tk.StringVar(value=f"{float(init_entry.get('Y', 0.0) or 0.0):g}")
+            ttk.Spinbox(body, from_=-15.0, to=15.0, increment=0.5, width=7, textvariable=dx_var).grid(row=r_idx, column=3, sticky="w", pady=4, padx=(0, 8))
+            ttk.Spinbox(body, from_=-15.0, to=15.0, increment=0.5, width=7, textvariable=dy_var).grid(row=r_idx, column=4, sticky="w", pady=4)
+
+            rows_ui[slot_name] = (lw_src, scope_var, dx_var, dy_var)
+
+        def _reset_all():
+            for _lw, _sv, xv, yv in rows_ui.values():
+                xv.set("0.0")
+                yv.set("0.0")
+
+        def _save():
+            new_map = dict(getattr(self, "calibrated_heights", {}).get("slot_xy_offsets") or {})
+            try:
+                for s_name, (lw_src, scope_var, xv, yv) in rows_ui.items():
+                    dx = max(-15.0, min(15.0, float(str(xv.get()).strip() or 0.0)))
+                    dy = max(-15.0, min(15.0, float(str(yv.get()).strip() or 0.0)))
+                    target_key = f"{s_name}::{lw_src}" if (lw_src and scope_var.get() == "This Labware Only") else s_name
+                    other_key = s_name if target_key != s_name else (f"{s_name}::{lw_src}" if lw_src else None)
+                    if other_key and other_key in new_map:
+                        new_map.pop(other_key, None)
+                    if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                        new_map[target_key] = {"X": round(dx, 2), "Y": round(dy, 2)}
+                    else:
+                        new_map.pop(target_key, None)
+            except ValueError as ve:
+                messagebox.showerror("Invalid Offset", f"Offsets must be numbers (mm): {ve}", parent=top)
+                return
+
+            self.calibrated_heights["slot_xy_offsets"] = new_map
+            self.save_calibrated_heights()
+            self.logger.info(f"[XY OFFSETS] Saved per-slot/labware X/Y offsets for {self.active_profile_id}: {new_map}")
+            top.destroy()
+
+        btn_bar = ttk.Frame(top, padding=10)
+        btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(btn_bar, text="Reset All to 0.0", command=_reset_all).pack(side=tk.LEFT)
+        ttk.Button(btn_bar, text="Cancel", command=top.destroy).pack(side=tk.RIGHT, padx=4)
+        tk.Button(btn_bar, text="💾 Save X/Y Offsets", bg="#28a745", fg="white", font=("Arial", 9, "bold"), command=_save).pack(side=tk.RIGHT, padx=4)
 
     def action_load_8ch_1000ul_media_change_protocol(self):
         """
@@ -6828,6 +6993,8 @@ class LIMSMasterApp:
                         if is_m1_8x1000 and not is_10ul:
                             return (105.60 - (c_idx * 9.0)) + learned_dx, (53.02 + (r_idx * 9.0)) + learned_dy
                         return (105.63 - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
+                    if slot_name == "Slot_3" and is_m1_8x1000 and not is_10ul:
+                        return round((243.20 - (c_idx * 9.0)) + learned_dx, 2), round((53.08 + (r_idx * 9.0)) + learned_dy, 2)
                     if is_10ul:
                         return (ox - (c_idx * 9.0)) + learned_dx, (52.64 + (r_idx * 9.0)) + learned_dy
                     return (ox - (c_idx * 9.0)) + learned_dx, (oy + (r_idx * 9.0)) + learned_dy
@@ -6836,11 +7003,14 @@ class LIMSMasterApp:
                 return tx, oy + (r_idx * 9.0)
             return cx, cy
 
-        # 3. MYRIAMED 48-WELL EHM PLATE (calibrated on Slot_4: cols 105..15, rows 57..119, +1.0mm X offset, -2.0mm Y offset)
+        # 3. MYRIAMED 48-WELL EHM PLATE (Slot_4 FOC48 on M1: Col 1 centered = 105.95, 84.39; Slot_3/5: +1.0mm X, -2.0mm Y)
         if kind == "ehm48":
             col_dx = [0.0, -18.0, -36.0, -54.0, -72.0, -90.0]
             row_dy = [1.0, 9.0, 18.0, 26.0, 35.0, 44.0, 54.0, 63.0]
+            is_m1_8x1000 = ("1000" in getattr(self, "active_profile_id", "")) or ("machine_1" in getattr(self, "active_profile_id", ""))
             if r_idx is not None and r_idx < len(row_dy) and c_idx < len(col_dx):
+                if slot_name == "Slot_4" and is_m1_8x1000:
+                    return round(ox + col_dx[c_idx] + 0.35, 2), round(oy + row_dy[r_idx] - 0.63, 2)
                 return ox + col_dx[c_idx] + 1.0, oy + row_dy[r_idx] - 2.0
             return cx, cy
 
@@ -6876,7 +7046,8 @@ class LIMSMasterApp:
                 ci = int(str(well_id).upper().strip().lstrip("R")) - 1
             if slot_name == "Slot_6":
                 return col_x[ci], 183.64
-            return ox + 3.81 - (ci * 15.0), oy + (0.0 if front else 30.67)
+            dx = col_x[ci] - 105.60
+            return round(ox + dx, 2), round(oy + (0.0 if front else 36.0), 2)
 
         # 6. 4x6 TUBE RACK (Biohit 17A, pitch 19.3 mm)
         if kind == "tube_rack_4x6":
@@ -6914,6 +7085,30 @@ class LIMSMasterApp:
 
         return cx, cy
 
+    def _get_slot_xy_offset(self, slot_name: str, labware_file: str = None) -> Tuple[float, float]:
+        """Return (dx_mm, dy_mm) from calibrated_heights['slot_xy_offsets'] for slot/labware."""
+        offsets = getattr(self, "calibrated_heights", {}).get("slot_xy_offsets") or {}
+        if not isinstance(offsets, dict) or not slot_name:
+            return 0.0, 0.0
+        lw_src = str(labware_file or getattr(self.lims.deck_labware.get(slot_name), "source_file", "") or "").strip()
+        entry = None
+        if lw_src and f"{slot_name}::{lw_src}" in offsets:
+            entry = offsets[f"{slot_name}::{lw_src}"]
+        elif slot_name in offsets:
+            entry = offsets[slot_name]
+        if not isinstance(entry, dict):
+            return 0.0, 0.0
+        return float(entry.get("X", 0.0) or 0.0), float(entry.get("Y", 0.0) or 0.0)
+
+    def _apply_slot_xy_offset(self, tx: float, ty: float, slot_name: str, step: dict = None) -> Tuple[float, float]:
+        """Apply persisted per-slot/labware X/Y offset cleanly and clamp to deck limits."""
+        dx, dy = self._get_slot_xy_offset(slot_name, (step or {}).get("labware"))
+        if abs(dx) <= 1e-9 and abs(dy) <= 1e-9:
+            return tx, ty
+        max_x = float(self.lims.machine_config.get("max_x_mm", 300.0))
+        max_y = float(self.lims.machine_config.get("max_y_mm", 300.0))
+        return round(max(0.0, min(tx + dx, max_x)), 2), round(max(0.0, min(ty + dy, max_y)), 2)
+
     def _resolve_step_xy(self, step, slot_name, well_id):
         """
         Resolves machine (X, Y) for a protocol step.
@@ -6946,7 +7141,10 @@ class LIMSMasterApp:
         # Direct Machine 3 (300 µL Single-Channel) Resolution:
         # Strictly dispatch to exact well coordinates with zero 8-channel or manifold offset
         if is_300ul:
-            return self._calculate_xy(slot_name, well_id)
+            coords = self._calculate_xy(slot_name, well_id)
+            if not coords:
+                return None
+            return self._apply_slot_xy_offset(coords[0], coords[1], slot_name, step)
 
         is_10ul = ("10ul" in getattr(self, "active_profile_id", "")) or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0)
 
@@ -7011,6 +7209,7 @@ class LIMSMasterApp:
             ty = max(0.0, min(ty, max_y))
 
             slot_center_str = f"{ty:.2f}" if slot_name == "Slot_4" else ("84.14" if slot_name == "Slot_3" else "178.31")
+            tx, ty = self._apply_slot_xy_offset(tx, ty, slot_name, step)
             self.logger.info(f"🎯 [MACHINE 2: 1-10µL] Resolved multi-channel {slot_name} {well_id}: X={tx:.2f}mm, Y={ty:.2f}mm (Slot Center Y={slot_center_str}mm)")
             return tx, ty
 
@@ -7024,7 +7223,7 @@ class LIMSMasterApp:
             is_m1_8ch = ("1000" in getattr(self, "active_profile_id", "")) or ("machine_1" in getattr(self, "active_profile_id", ""))
             if is_m1_8ch and getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "multichannel", False) and kind in ("ehm48", "plate96", "tip_rack"):
                 ty += 31.50
-            return tx, ty
+            return self._apply_slot_xy_offset(tx, ty, slot_name, step)
 
         w_str = str(well_id or "A1").strip().upper()
         col_digits = "".join(ch for ch in w_str if ch.isdigit()) or "1"
@@ -7057,7 +7256,7 @@ class LIMSMasterApp:
         max_y = float(self.lims.machine_config.get("max_y_mm", 300.0))
         tx = max(0.0, min(tx, max_x))
         ty = max(0.0, min(ty, max_y))
-        return tx, ty
+        return self._apply_slot_xy_offset(tx, ty, slot_name, step)
 
     def _rim_calibrated_z(self, labware_obj, deep):
         """Z for labware calibrated by rim height (z_calibration block)."""
@@ -7157,14 +7356,21 @@ class LIMSMasterApp:
             )
             is_triplicate = "triplicate" in str(getattr(self, "current_protocol_file", "")).lower() or "triplicate" in str(getattr(self, "loaded_protocol_name", "")).lower()
             is_96 = (kind in ("plate96", None)) or is_triplicate or "96" in str(getattr(labware_obj, "source_file", "")).lower() or "96" in str(getattr(labware_obj, "name", "")).lower()
-            # EHM 48-Well Plates (Slot 5 & Slot 6) calibrated depth: 72.35mm (safe, prevents tip bending)
+            # EHM 48-Well Plates (Slot 3 & 5: 24.17mm on M1; Slot 4 FOC48: 35.48mm on M1; M2/M3: 72.35mm)
             if kind == "ehm48" or (slot_name in ("Slot_5", "Slot_6") and "reservoir" not in str(kind) and "waste" not in str(kind) and "96" not in str(getattr(labware_obj, "source_file", "")).lower()):
-                def_ehm_asp = 72.35 if (is_10ul or is_300ul) else 24.17
-                def_ehm_disp = 62.35 if (is_10ul or is_300ul) else 14.17
+                is_m1_slot4_ehm = (slot_name == "Slot_4") and not is_10ul and not is_300ul
+                if is_m1_slot4_ehm:
+                    asp_val = float(self.calibrated_heights.get("ehm_slot4_aspirate_z", 35.48))
+                    disp_val = float(self.calibrated_heights.get("ehm_slot4_dispense_z", 25.48))
+                else:
+                    def_ehm_asp = 72.35 if (is_10ul or is_300ul) else 24.17
+                    def_ehm_disp = 62.35 if (is_10ul or is_300ul) else 14.17
+                    asp_val = float(self.calibrated_heights.get("ehm_aspirate_z", def_ehm_asp))
+                    disp_val = float(self.calibrated_heights.get("ehm_dispense_z", def_ehm_disp))
                 if action in ("Aspirate Media", "Mix Well") or int(mix_cycles or 0) > 0:
-                    return min(float(self.calibrated_heights.get("ehm_aspirate_z", def_ehm_asp)) + slot_z_offset + extra_z, 103.5)
+                    return min(asp_val + slot_z_offset + extra_z, 103.5)
                 elif action == "Dispense Media":
-                    return min(float(self.calibrated_heights.get("ehm_dispense_z", def_ehm_disp)) + slot_z_offset + extra_z, 103.5)
+                    return min(disp_val + slot_z_offset + extra_z, 103.5)
             elif kind == "plate96" or (is_8ch and slot_name in ("Slot_3", "Slot_5") and is_96) or (is_300ul and slot_name in ("Slot_3", "Slot_5")):
                 def_p96_asp = 98.72 if is_300ul else 78.40
                 def_p96_disp = 98.72 if is_300ul else 68.43
@@ -8468,6 +8674,7 @@ class LIMSMasterApp:
                 _refresh_row_preview(s_key)
 
         ttk.Button(q_frame, text="Apply to All Rows", command=apply_quick_to_all).pack(side=tk.LEFT)
+        ttk.Button(q_frame, text="📐 Slot X/Y Offsets...", command=lambda: self.action_open_slot_xy_offsets(top)).pack(side=tk.RIGHT)
 
         user_confirmed = {"status": False}
 
@@ -8507,6 +8714,130 @@ class LIMSMasterApp:
 
         top.wait_window()
         return user_confirmed["status"]
+
+    def prompt_foc48_settings_for_run(self) -> bool:
+        """Ask operator where FOC48 should save and set wait duration before starting a FOC48 run."""
+        seq = getattr(self, "workflow_sequence", []) or []
+        foc_steps = [s for s in seq if "FOC48" in str(s.get("action", ""))]
+        if not foc_steps:
+            self.run_foc_experiment = None
+            self.run_incubate_wait_override_sec = None
+            return True
+
+        if getattr(self, "headless_test_mode", False) or not hasattr(self, "root") or not self.root:
+            return True
+
+        presets = [
+            "17b (Plate 2 - 1st in list)",
+            "17a (Plate 1 - 2nd in list)",
+            "Row 1 (1st Experiment)",
+            "Row 2 (2nd Experiment)",
+            "Row 3 (3rd Experiment)",
+        ]
+        try:
+            import foc_automation
+            for exp_dir in foc_automation.get_available_experiments():
+                if exp_dir not in presets:
+                    presets.append(exp_dir)
+        except Exception:
+            pass
+
+        cur_exp = self.foc_exp_var.get().strip() if hasattr(self, "foc_exp_var") else ""
+        if cur_exp and cur_exp not in presets:
+            presets.insert(0, cur_exp)
+
+        default_wait = next(
+            (float(s.get("volume", 180.0) or 180.0) for s in seq if "Incubate" in str(s.get("action", ""))),
+            180.0,
+        )
+
+        top = tk.Toplevel(self.root)
+        top.title("FOC48 Save Folder & Wait Time")
+        top.geometry("540x330")
+        top.transient(self.root)
+        top.grab_set()
+        try:
+            rx = self.root.winfo_rootx() + (self.root.winfo_width() // 2) - 270
+            ry = self.root.winfo_rooty() + (self.root.winfo_height() // 2) - 165
+            top.geometry(f"+{max(0, rx)}+{max(0, ry)}")
+        except Exception:
+            pass
+
+        hdr = tk.Frame(top, bg="#0d6efd", padx=14, pady=10)
+        hdr.pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text=f"🔬 FOC48 Measurement Setup ({len(foc_steps)} scans)",
+            font=("Arial", 11, "bold"),
+            bg="#0d6efd",
+            fg="white",
+        ).pack(anchor="w")
+        tk.Label(
+            hdr,
+            text="Select where FOC48 should save this plate's recordings and wait time before each scan.",
+            font=("Arial", 9),
+            bg="#0d6efd",
+            fg="#e7f1ff",
+        ).pack(anchor="w", pady=(2, 0))
+
+        body = ttk.Frame(top, padding=14)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(body, text="FOC48 Save Folder / Experiment (Left List in FOC48):", font=("Arial", 9, "bold")).pack(anchor="w")
+        exp_var = tk.StringVar(value=cur_exp or presets[0])
+        cb_exp = ttk.Combobox(body, textvariable=exp_var, values=presets, state="normal")
+        cb_exp.pack(fill=tk.X, pady=(4, 12))
+
+        wait_row = ttk.Frame(body)
+        wait_row.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(wait_row, text="Wait before each FOC48 scan (seconds):", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=(0, 8))
+        wait_var = tk.StringVar(value=f"{int(round(default_wait))}")
+        ttk.Spinbox(wait_row, from_=0, to=3600, increment=10, width=8, textvariable=wait_var).pack(side=tk.LEFT)
+        ttk.Label(wait_row, text="sec").pack(side=tk.LEFT, padx=(4, 0))
+
+        ttk.Label(
+            body,
+            text="Automation will launch FOC48_autoOrgan, click the selected folder on the left,\nclick the 1st measurement program on the right, enable autoClose, click Save All, and wait.",
+            font=("Arial", 8),
+            foreground="#555",
+            justify=tk.LEFT,
+        ).pack(anchor="w", pady=(4, 0))
+
+        confirmed = {"ok": False}
+
+        def on_confirm():
+            chosen = exp_var.get().strip() or presets[0]
+            try:
+                w_sec = max(0.0, float(wait_var.get().strip()))
+            except ValueError:
+                messagebox.showerror("Invalid Wait Time", "Enter a valid number of seconds (>= 0).", parent=top)
+                return
+            if hasattr(self, "foc_exp_var"):
+                self.foc_exp_var.set(chosen)
+            self.run_foc_experiment = chosen
+            self.run_incubate_wait_override_sec = w_sec
+            self.logger.info(f"[FOC48 SETUP] Save location='{chosen}' | Incubate wait={w_sec:.0f}s per scan")
+            confirmed["ok"] = True
+            top.destroy()
+
+        def on_cancel():
+            confirmed["ok"] = False
+            top.destroy()
+
+        btn_bar = ttk.Frame(top, padding=12)
+        btn_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        ttk.Button(btn_bar, text="Cancel", command=on_cancel).pack(side=tk.RIGHT, padx=4)
+        tk.Button(
+            btn_bar,
+            text="▶ Start Run with FOC48 Setup",
+            bg="#28a745",
+            fg="white",
+            font=("Arial", 9, "bold"),
+            command=on_confirm,
+        ).pack(side=tk.RIGHT, padx=4)
+
+        top.wait_window()
+        return confirmed["ok"]
 
     def _is_machine_2_10ul_active(self) -> bool:
         """Return True ONLY when Machine 2 (1-10 uL multichannel) is active."""
@@ -8553,7 +8884,11 @@ class LIMSMasterApp:
             messagebox.showinfo("No Protocol", "No protocol steps loaded in the Protocol Runner.")
             return
 
-        is_300_run = (
+        has_explicit_8ch = any(
+            s.get("eight_ch_symmetric") or ("-" in str(s.get("mounted_channels", "")))
+            for s in self.workflow_sequence
+        )
+        is_300_run = (not has_explicit_8ch) and (
             ("300" in getattr(self, "active_profile_id", ""))
             or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
             or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
@@ -8589,9 +8924,58 @@ class LIMSMasterApp:
                 self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
             self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
         else:
+            # Ensure incompatible deck labware (e.g. a tip_rack left on Slot_4 EHM causing Z=12.97mm, or a plate96
+            # left on Slot_3 Tip Rack causing X=243.81mm) is reconciled against step-declared labware before running
+            lw_dir = self.get_labware_dir()
+            reconciled_any = False
+            for st in self.workflow_sequence:
+                s_slot = st.get("slot", "")
+                s_lw_file = st.get("labware", "")
+                if not s_slot or not s_lw_file or not s_slot.startswith("Slot_"):
+                    continue
+                lp = os.path.join(lw_dir, s_lw_file)
+                if not os.path.exists(lp):
+                    continue
+                cur_lw = self.lims.deck_labware.get(s_slot)
+                cur_kind = self._lw_kind(cur_lw)
+                decl_lw = Labware(lp)
+                decl_lw.source_file = s_lw_file
+                decl_kind = self._lw_kind(decl_lw)
+                is_reservoir_swap = (cur_kind in ("reservoir_6", "reservoir_7")) and (decl_kind in ("reservoir_6", "reservoir_7"))
+                if cur_lw is None or (cur_kind != decl_kind and not is_reservoir_swap):
+                    self.lims.deck_labware[s_slot] = decl_lw
+                    if s_slot not in self.placed_slots:
+                        self.placed_slots.append(s_slot)
+                    reconciled_any = True
+            if reconciled_any:
+                self.sync_deck_manager()
+                if hasattr(self, "draw_deck"):
+                    try:
+                        self.draw_deck()
+                    except Exception:
+                        pass
+
             needs_8ch = any(s.get('eight_ch_symmetric') for s in self.workflow_sequence) or ("10ul" in getattr(self, "active_profile_id", ""))
-            if needs_8ch and not self.lims.pipettor.multichannel:
-                self.switch_pipettor_head("8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else True, quiet=True)
+            max_seq_vol = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=0.0)
+            target_8ch_label = "8-Channel Multi (8×1000 µL)" if max_seq_vol > 50.0 else (
+                "8-Channel Multi (1-10 µL)" if "10ul" in getattr(self, "active_profile_id", "") else True
+            )
+            if needs_8ch and (not self.lims.pipettor.multichannel or (max_seq_vol > 50.0 and "1000" not in getattr(self, "active_profile_id", ""))):
+                prev_deck_files = {
+                    sn: getattr(lw, "source_file", None)
+                    for sn, lw in self.lims.deck_labware.items()
+                    if getattr(lw, "source_file", None)
+                }
+                self.switch_pipettor_head(target_8ch_label, quiet=True)
+                # Preserve the deck labware already confirmed for this protocol run
+                if prev_deck_files:
+                    lw_dir = self.get_labware_dir()
+                    for sn, lwf in prev_deck_files.items():
+                        lp = os.path.join(lw_dir, lwf)
+                        if os.path.exists(lp):
+                            self.lims.deck_labware[sn] = Labware(lp)
+                            self.lims.deck_labware[sn].source_file = lwf
+                    self.sync_deck_manager()
             elif not needs_8ch and self.lims.pipettor.multichannel:
                 max_v = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=7.5)
                 if max_v <= 15.0:
@@ -8615,6 +8999,10 @@ class LIMSMasterApp:
         proceed_with_run = self.prompt_z_clearance_for_run()
         if not proceed_with_run:
             self.logger.info("Protocol run cancelled by operator during Depth Clearance configuration.")
+            return
+
+        if not self.prompt_foc48_settings_for_run():
+            self.logger.info("Protocol run cancelled by operator during FOC48 setup.")
             return
 
         self.is_running = True
@@ -8694,12 +9082,14 @@ class LIMSMasterApp:
                         if self._worker_has_tip:
                             self.logger.info("Tip State: ATTACHED. Skipping redundant pickup step.")
                             step_skipped_fast = True
+                            self.current_step_idx += 1
                             time.sleep(0.05)
                             continue
                     elif action == "Discard Tip" and mode != "manual":
                         if not self._worker_has_tip:
                             self.logger.info("Tip State: EMPTY. Skipping redundant discard step.")
                             step_skipped_fast = True
+                            self.current_step_idx += 1
                             time.sleep(0.05)
                             continue
 
@@ -8708,16 +9098,30 @@ class LIMSMasterApp:
                         try:
                             if "Incubate" in action:
                                 self.lims.hw.move_to(0, 0, 0, speed=self.speed_var.get())
-                                self.logger.info(f"System: Waiting {vol:.0f}s at safety origin (adjust or lower liquid height in tube now)...")
-                                time.sleep(vol)
+                                wait_override = getattr(self, "run_incubate_wait_override_sec", None)
+                                wait_s = float(wait_override) if wait_override is not None else float(vol or 0.0)
+                                self.logger.info(f"System: Waiting {wait_s:.0f}s at safety origin...")
+                                if wait_s <= 0.5:
+                                    if wait_s > 0:
+                                        time.sleep(wait_s)
+                                else:
+                                    rem = wait_s
+                                    while rem > 0 and not self.is_aborted:
+                                        self.pause_event.wait()
+                                        if self.is_aborted:
+                                            break
+                                        slice_s = min(0.5, rem)
+                                        time.sleep(slice_s)
+                                        rem -= slice_s
                                 self.logger.info("Wait complete. Resuming protocol sequence.")
                             elif "FOC48" in action:
                                 self.lims.hw.move_to(0, 0, 0, speed=self.speed_var.get())
                                 try:
                                     import foc_automation
                                     step_exp = (step.get('well', '') or '').strip()
+                                    run_exp = (getattr(self, 'run_foc_experiment', None) or '').strip()
                                     global_exp = self.foc_exp_var.get().strip() if hasattr(self, 'foc_exp_var') else ''
-                                    chosen_exp = step_exp if (step_exp and step_exp.upper() != 'A1') else (global_exp or step_exp)
+                                    chosen_exp = step_exp if (step_exp and step_exp.upper() != 'A1') else (run_exp or global_exp or step_exp)
                                     foc_automation.execute_foc48_measurement(plate_name=chosen_exp, logger=self.logger)
                                 except Exception as foc_err:
                                     self.logger.error(f"FOC48 Automation Error: {foc_err}")
@@ -8737,6 +9141,10 @@ class LIMSMasterApp:
                         except Exception as e:
                             self.logger.error(f"System step {i} error: {e}\n{traceback.format_exc()}")
                             self.ask_error_resolution(e, i)
+                        if not self.is_aborted and getattr(self, "user_decision", None) != "retry":
+                            expected_b = self.step_baseline_times[self.current_step_idx] if self.current_step_idx < len(self.step_baseline_times) else 2.0
+                            self.record_step_completion_for_timer(expected_b)
+                            self.current_step_idx += 1
                         time.sleep(0.05)
                         continue
 
@@ -8750,18 +9158,28 @@ class LIMSMasterApp:
                     if mode == "manual":
                         target_x, target_y, target_z = step.get('x', 0.0), step.get('y', 0.0), step.get('z', 0.0)
                     elif slot_name in self.lims.deck_slots:
-                        if slot_name not in self.lims.deck_labware:
-                            req_lw = step.get('labware', '')
-                            if slot_name == "Slot_1" and req_lw == "tube_rack_2x6_2ml.json":
-                                req_lw = "reservoir_3_well.json"
+                        req_lw = step.get('labware', '')
+                        if slot_name == "Slot_1" and req_lw == "tube_rack_2x6_2ml.json":
+                            req_lw = "reservoir_3_well.json"
+                        cur_lw_obj = self.lims.deck_labware.get(slot_name)
+                        cur_lw_kind = self._lw_kind(cur_lw_obj)
+                        need_lw_mount = (cur_lw_obj is None)
+                        if not need_lw_mount:
+                            if action == "Pick Up Tip" and cur_lw_kind != "tip_rack":
+                                req_lw = req_lw or "tip_rack_1000ul.json"
+                                need_lw_mount = True
+                            elif action in ("Aspirate Media", "Dispense Media", "Mix Well") and cur_lw_kind == "tip_rack":
+                                req_lw = req_lw or ("myriamed_48_well.json" if slot_name == "Slot_4" else "")
+                                need_lw_mount = bool(req_lw)
+                        if need_lw_mount:
                             req_path = os.path.join(self.get_labware_dir(), req_lw) if req_lw else ''
                             if req_lw and os.path.exists(req_path):
                                 self.lims.deck_labware[slot_name] = Labware(req_path)
                                 self.lims.deck_labware[slot_name].source_file = req_lw
                                 if slot_name not in self.placed_slots: self.placed_slots.append(slot_name)
                                 self.sync_deck_manager()
-                                self.logger.info(f"{slot_name} was empty -> mounted protocol-declared {req_lw}.")
-                            elif action != "Discard Tip":
+                                self.logger.info(f"{slot_name} auto-mounted protocol-declared {req_lw} for '{action}'.")
+                            elif cur_lw_obj is None and action != "Discard Tip":
                                 self.ask_error_resolution(f"No labware assigned to {slot_name}. Assign one in the Deck tab.", i)
                                 continue
 
@@ -8985,6 +9403,7 @@ class LIMSMasterApp:
                     elif action == "Detect Liquid Level":
                         if self.lims.pipettor.multichannel:
                             self.logger.warning("Detect Liquid Level skipped: 8×1000 µL manifold has no single-tip sensor.")
+                            self.current_step_idx += 1
                             time.sleep(0.05)
                             continue
                         labware_obj = self.lims.deck_labware.get(slot_name)
@@ -9034,6 +9453,7 @@ class LIMSMasterApp:
                         if action == "Mix Well" and not getattr(self, 'enable_mixing_for_run', True):
                             self.logger.info("Mixing opted out for this run. Skipping Mix Well step.")
                             step_skipped_fast = True
+                            self.current_step_idx += 1
                             time.sleep(0.05)
                             continue
                         effective_mix = int(step.get('mix_cycles', 0)) if getattr(self, 'enable_mixing_for_run', True) else 0
@@ -9663,6 +10083,8 @@ class LIMSMasterApp:
                     self.logger.warning(f"Z clearance move warning: {ze}")
 
             self._finalize_session_log(final_status)
+            self.run_foc_experiment = None
+            self.run_incubate_wait_override_sec = None
             self.is_running = False
             self.root.after(0, lambda: self.update_ui_state(False))
             self.root.after(0, lambda: self.progress_var.set(0))
@@ -9987,18 +10409,18 @@ class LIMSMasterApp:
             Slot_3: generic_96_well_plate.json (96-Well Drug Plate)
             Slot_4: tip_rack_1000ul.json (Tips)
             Slot_5: generic_96_well_plate.json (Target 96-Well Plate)
-        - Machine 1 (8×1000 µL):
-            Slot_3: myriamed_48_well.json (EHM Plate)
-            Slot_4: tip_rack_1000ul.json (Tips)
-            Slot_5: myriamed_48_well.json (EHM Plate)
-            Slot_6: reservoir_7_column.json (7-Well Reservoir)
+        - Machine 1 (8×1000 µL) [Ca2+ Curve FOC48 default]:
+            Slot_3: tip_rack_1000ul.json (Tips)
+            Slot_4: myriamed_48_well.json (EHM Plate)
+            Slot_5: reservoir_7_column.json (7-Column Reservoir)
+            Slot_6: waste_trough.json (Waste Trough)
         - Machine 2 (1–10 µL):
             Slot_3: generic_96_well_plate.json (96-Well Plate)
             Slot_4: tip_rack_1000ul.json (Tips)
             Slot_5: myriamed_48_well.json (EHM Plate)
             Slot_6: myriamed_48_well.json (EHM Plate)
         """
-        pid = str(profile_id or getattr(self, "active_profile_id", "machine_2_1_10ul")).lower()
+        pid = str(profile_id or getattr(self, "active_profile_id", "machine_1_8x1000")).lower()
 
         grid_layout = [
             ("Slot_1", 135.2, 0.0, 127.8, 26.0),
@@ -10027,10 +10449,10 @@ class LIMSMasterApp:
             }
         elif "1000" in pid or "machine_1" in pid:
             default_map = {
-                "Slot_3": "myriamed_48_well.json",
-                "Slot_4": "tip_rack_1000ul.json",
-                "Slot_5": "myriamed_48_well.json",
-                "Slot_6": "reservoir_7_column.json",
+                "Slot_3": "tip_rack_1000ul.json",
+                "Slot_4": "myriamed_48_well.json",
+                "Slot_5": "reservoir_7_column.json",
+                "Slot_6": "waste_trough.json",
             }
         else:
             default_map = {
@@ -10066,7 +10488,7 @@ class LIMSMasterApp:
         cal_path = self.get_calibration_path()
         if os.path.exists(cal_path):
             self._deserialize_workspace(cal_path)
-        self.apply_default_deck_for_profile(getattr(self, "active_profile_id", "machine_2_1_10ul"))
+        self.apply_default_deck_for_profile(getattr(self, "active_profile_id", "machine_1_8x1000"))
 
     def action_save_workflow_as(self):
         if not self.workflow_sequence: return

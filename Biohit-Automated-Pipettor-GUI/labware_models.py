@@ -223,19 +223,30 @@ class Plate48Myriamed(LabwareBase):
         if r_idx is None or c_idx is None:
             return slot.center_x, slot.center_y
         ox, oy = slot.origin_a1_xy
+        # Physically calibrated Slot_4 FOC48 EHM (Col 1 centered = 105.95, 84.39 on Machine 1)
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            cx = ox + (self.col_dx[c_idx] if c_idx < len(self.col_dx) else -(c_idx * 18.0)) + 0.35
+            cy = oy + (self.row_dy[r_idx] if r_idx < len(self.row_dy) else (r_idx * 9.0)) - 0.63
+            return round(cx, 2), round(cy, 2)
         cx = ox + self.col_dx[c_idx] + 1.0 if c_idx < len(self.col_dx) else ox - (c_idx * 18.0) + 1.0
         cy = oy + self.row_dy[r_idx] - 2.0 if r_idx < len(self.row_dy) else oy + (r_idx * 9.0) - 2.0
         return cx, cy
 
     def get_aspirate_z(self, slot: 'DeckSlot', well_id: str, current_vol_ul: float = 0.0, submerge_mm: float = 2.0) -> float:
-        # User physically calibrated: 24.17mm deep near well bottom for 8x1000 EHM plates
+        # User physically calibrated: 35.48mm on Slot_4 (FOC48), 24.17mm on Slot_3/Slot_5 for 8x1000 EHM plates
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            return 35.48
         return 24.17
 
     def get_dispense_z(self, slot: 'DeckSlot', well_id: str, in_liquid: bool = False) -> float:
-        # Calibrated EHM: 24.17mm in-liquid, 14.17mm contact-free (10mm above well bottom)
+        # Calibrated EHM: 35.48/25.48mm on Slot_4 (FOC48), 24.17/14.17mm on Slot_3/Slot_5 (10mm above well bottom)
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            return 35.48 if in_liquid else 25.48
         return 24.17 if in_liquid else 14.17
 
     def get_mix_z(self, slot: 'DeckSlot', well_id: str) -> float:
+        if slot.name == "Slot_4" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            return 35.48
         return 24.17
 
 
@@ -438,7 +449,8 @@ class Reservoir7Column(LabwareBase):
             return self.col_x[ci], self.center_y
         ox, oy = slot.origin_a1_xy
         front = slot.is_front_slot
-        return ox + 3.36 - (ci * 15.0), oy + (0.0 if front else 30.67)
+        dx = self.col_x[ci] - 105.60
+        return round(ox + dx, 2), round(oy + (0.0 if front else 36.0), 2)
 
     def get_rim_z(self, slot: 'DeckSlot') -> float:
         return 75.0
@@ -639,9 +651,12 @@ class TipRack96(LabwareBase):
         if r_idx is None or c_idx is None:
             return slot.center_x, slot.center_y
         ox, oy = slot.origin_a1_xy
+        # Physically calibrated Slot_3 Tip Rack on Machine 1 (8-ch Col 1 centered = 243.20, 84.58 -> A1 = 243.20, 53.08)
+        if slot.name == "Slot_3" and "1000" in str(getattr(slot, "active_profile_id", "") or ""):
+            ox, oy = 243.20, 53.08
         base_x = ox + self.learned_rack_offset_x
         base_y = oy + self.learned_rack_offset_y
-        return base_x - (c_idx * self.pitch_x_mm), base_y + (r_idx * self.pitch_y_mm)
+        return round(base_x - (c_idx * self.pitch_x_mm), 2), round(base_y + (r_idx * self.pitch_y_mm), 2)
 
     def apply_learned_offset(self, delta_x: float, delta_y: float):
         """Stores the discovered micro-search offset and applies it to all 96 tips."""
