@@ -1238,6 +1238,180 @@ class LIMSMasterApp:
 
         return tips_info, empty_slots, active_slots
 
+    def _analyze_protocol_slot_volumes(self, sequence=None, is_multichannel=None, deck_setup=None):
+        """
+        Calculates total liquid volume taken (aspirated) and dispensed per slot and per well
+        prior to running, accounting for multi-channel parallelism (e.g. 8x900 uL = 7.2 mL).
+        Returns dict with per-slot metrics, human-readable summary lines, compact text, and warnings.
+        """
+        seq = sequence if sequence is not None else getattr(self, "workflow_sequence", [])
+        deck = deck_setup if deck_setup is not None else getattr(getattr(self, "lims", None), "deck_labware", {})
+
+        asp_ul = {}
+        disp_ul = {}
+        asp_well_ul = {}
+        disp_well_ul = {}
+        max_pull_ul = {}
+        max_pull_spec = {}
+        slot_lw = {}
+
+        for sn in [f"Slot_{i}" for i in range(1, 7)]:
+            if isinstance(deck, dict) and deck.get(sn) is not None:
+                lw_obj = deck[sn]
+                lw_name = getattr(lw_obj, "source_file", "") if hasattr(lw_obj, "source_file") else str(lw_obj or "")
+                if lw_name and lw_name not in ("(Empty / Clearance)", "None"):
+                    slot_lw[sn] = lw_name
+
+        for step in seq:
+            act = str(step.get("action", "")).strip()
+            if (
+                "System:" in act
+                or act in ("Pick Up Tip", "Discard Tip", "Detect Liquid Level")
+                or act.startswith("Mix")
+            ):
+                continue
+
+            slot = str(step.get("slot", "")).strip()
+            if not slot:
+                continue
+            well = str(step.get("well", "")).strip() or "A1"
+            if step.get("labware") and slot not in slot_lw:
+                slot_lw[slot] = str(step.get("labware"))
+
+            m_ch = str(step.get("mounted_channels", "")).strip().upper()
+            parsed_ch = self._parse_mounted_tip_count(m_ch) if hasattr(self, "_parse_mounted_tip_count") else None
+            if parsed_ch is not None and parsed_ch > 0:
+                ch_count = parsed_ch
+            elif step.get("eight_ch_symmetric") or "8-ch" in str(step.get("label", "")).lower():
+                ch_count = 8
+            elif is_multichannel is True:
+                ch_count = 8
+            else:
+                ch_count = 1
+
+            per_ch_ul = float(step.get("volume", 0.0) or 0.0)
+            tot_ul = per_ch_ul * ch_count
+            if tot_ul <= 0.0:
+                continue
+
+            if act == "Aspirate Media":
+                asp_ul[slot] = asp_ul.get(slot, 0.0) + tot_ul
+                asp_well_ul.setdefault(slot, {})
+                asp_well_ul[slot][well] = asp_well_ul[slot].get(well, 0.0) + tot_ul
+                if tot_ul > max_pull_ul.get(slot, 0.0):
+                    max_pull_ul[slot] = tot_ul
+                    max_pull_spec[slot] = (ch_count, per_ch_ul)
+            elif act == "Dispense Media":
+                disp_ul[slot] = disp_ul.get(slot, 0.0) + tot_ul
+                disp_well_ul.setdefault(slot, {})
+                disp_well_ul[slot][well] = disp_well_ul[slot].get(well, 0.0) + tot_ul
+
+        def _fmt_vol(vol_ul: float) -> str:
+            if vol_ul >= 1000.0:
+                return f"{vol_ul / 1000.0:.2f}".rstrip("0").rstrip(".") + " mL"
+            return f"{vol_ul:.1f}".rstrip("0").rstrip(".") + " µL"
+
+        def _well_key(w_id: str):
+            m = re.match(r"^([A-Z]+)(\d+)$", str(w_id or "").strip().upper())
+            if m:
+                return (int(m.group(2)), m.group(1))
+            return (9999, str(w_id or ""))
+
+        def _well_cap(lw_str: str):
+            low = str(lw_str or "").lower()
+            if "reservoir_7" in low or "7_column" in low or "7-column" in low:
+                return 30.0, 27.0
+            if "reservoir_6" in low or "6_column" in low or "6-column" in low:
+                return 40.0, 36.0
+            if "reservoir_3" in low or "3_well" in low or "3-well" in low:
+                return 40.0, 36.0
+            if "3x50ml" in low or "50ml" in low:
+                return 50.0, 47.0
+            if "2x6" in low or "2ml" in low:
+                return 2.0, 1.9
+            return None, None
+
+        slots_data = {}
+        summary_lines = []
+        compact_parts = []
+        warnings = []
+
+        active_liquid_slots = sorted(set(asp_ul.keys()) | set(disp_ul.keys()))
+        for sn in active_liquid_slots:
+            lw_name = slot_lw.get(sn, "")
+            lw_low = lw_name.lower()
+            a_ml = asp_ul.get(sn, 0.0) / 1000.0
+            d_ml = disp_ul.get(sn, 0.0) / 1000.0
+            wells_a = {w: round(v / 1000.0, 4) for w, v in sorted(asp_well_ul.get(sn, {}).items(), key=lambda kv: _well_key(kv[0]))}
+            wells_d = {w: round(v / 1000.0, 4) for w, v in sorted(disp_well_ul.get(sn, {}).items(), key=lambda kv: _well_key(kv[0]))}
+            cap_ml, safe_ml = _well_cap(lw_name)
+
+            if ("waste" in lw_low and a_ml <= 0.0) or (d_ml > 0.0 and a_ml <= 0.0 and not any(k in lw_low for k in ("48", "96", "ehm", "myriamed", "plate"))):
+                role = "waste"
+            elif any(k in lw_low for k in ("48", "96", "ehm", "myriamed", "plate")):
+                role = "plate"
+            elif a_ml > 0.0:
+                role = "source"
+            else:
+                role = "other"
+
+            slots_data[sn] = {
+                "role": role,
+                "labware": lw_name,
+                "aspirated_ml": round(a_ml, 4),
+                "dispensed_ml": round(d_ml, 4),
+                "max_pull": max_pull_spec.get(sn),
+                "wells_aspirated_ml": wells_a,
+                "wells_dispensed_ml": wells_d,
+                "well_capacity_ml": cap_ml,
+            }
+
+            sn_lbl = sn.replace("_", " ")
+            if role == "source":
+                raw_wells_a = asp_well_ul.get(sn, {})
+                well_strs = [f"{w}: {_fmt_vol(v)}" for w, v in sorted(raw_wells_a.items(), key=lambda kv: _well_key(kv[0]))]
+                max_w_ul = max(raw_wells_a.values()) if raw_wells_a else 0.0
+                pull_spec = max_pull_spec.get(sn)
+                pull_note = ""
+                if pull_spec and (pull_spec[0] > 1 or pull_spec[1] >= 500.0):
+                    p_ch, p_ul = pull_spec
+                    pull_note = f" (max pull {p_ch}×{p_ul:g} µL = {_fmt_vol(p_ch * p_ul)})"
+                cap_note = f" [≤{cap_ml:g} mL/well cap]" if cap_ml else ""
+                summary_lines.append(
+                    f"{sn_lbl} (Take){cap_note}: {_fmt_vol(asp_ul[sn])} total{pull_note} | " + ", ".join(well_strs)
+                )
+                if len(well_strs) <= 7:
+                    compact_parts.append(f"{sn_lbl} Take {_fmt_vol(asp_ul[sn])} ({', '.join(well_strs)})")
+                else:
+                    compact_parts.append(f"{sn_lbl} Take {_fmt_vol(asp_ul[sn])} across {len(well_strs)} wells (max/well {_fmt_vol(max_w_ul)})")
+
+                if cap_ml and safe_ml:
+                    for w, v_ul in sorted(raw_wells_a.items(), key=lambda kv: _well_key(kv[0])):
+                        w_ml = v_ul / 1000.0
+                        if w_ml > cap_ml + 1e-6:
+                            warnings.append(f"⚠️ OVER {cap_ml:g} mL CAPACITY: {sn_lbl} {w} needs {w_ml:.2f} mL!")
+                        elif w_ml > safe_ml + 1e-6:
+                            warnings.append(f"⚠️ NEAR {cap_ml:g} mL LIMIT: {sn_lbl} {w} draws {w_ml:.2f} mL (low dead volume)")
+            elif role == "waste":
+                d_val_ul = disp_ul.get(sn, 0.0)
+                if d_val_ul > 0.0:
+                    summary_lines.append(f"{sn_lbl} (Waste): {_fmt_vol(d_val_ul)} total")
+                    compact_parts.append(f"{sn_lbl} Waste {_fmt_vol(d_val_ul)}")
+            elif role == "plate":
+                parts_p = []
+                if asp_ul.get(sn, 0.0) > 0:
+                    parts_p.append(f"Removed {_fmt_vol(asp_ul[sn])}")
+                if disp_ul.get(sn, 0.0) > 0:
+                    parts_p.append(f"Added {_fmt_vol(disp_ul[sn])}")
+                summary_lines.append(f"{sn_lbl} (Plate): " + " | ".join(parts_p))
+
+        return {
+            "slots": slots_data,
+            "summary_lines": summary_lines,
+            "compact_summary": " | ".join(compact_parts) if compact_parts else "No liquid transfers",
+            "warnings": warnings,
+        }
+
     def _update_deck_and_tip_preview(self):
         if not hasattr(self, "lbl_deck_summary"):
             return
@@ -1249,12 +1423,15 @@ class LIMSMasterApp:
             )
             return
         tips_info, empty_slots, active_slots = self._analyze_protocol_tips_and_slots(self.workflow_sequence)
+        vol_info = self._analyze_protocol_slot_volumes(self.workflow_sequence)
         tip_text = " | ".join(tips_info) if tips_info else "0 tips required"
         empty_text = ", ".join(empty_slots) if empty_slots else "None (All 6 slots occupied)"
+        vol_text = vol_info["compact_summary"]
+        warn_text = ("\n" + " | ".join(vol_info["warnings"])) if vol_info["warnings"] else ""
         self.lbl_deck_summary.config(
-            text=f"🎯 Tips Needed: {tip_text}\n⛔ KEEP EMPTY: {empty_text}",
-            fg="#0c5460",
-            bg="#d1ecf1"
+            text=f"🎯 Tips Needed: {tip_text}\n⛔ KEEP EMPTY: {empty_text}\n🧪 Volumes: {vol_text}{warn_text}",
+            fg="#721c24" if vol_info["warnings"] else "#0c5460",
+            bg="#fff3cd" if vol_info["warnings"] else "#d1ecf1",
         )
 
     def _update_estimated_timer_preview(self):
@@ -3186,7 +3363,7 @@ class LIMSMasterApp:
     ):
         top = tk.Toplevel(self.root)
         top.title(f"Deck Setup & Confirmation — {protocol_name}")
-        top.geometry("680x720")
+        top.geometry("720x780")
         top.transient(self.root)
         top.grab_set()
 
@@ -3218,12 +3395,17 @@ class LIMSMasterApp:
         body = ttk.Frame(top, padding=14)
         body.pack(fill=tk.BOTH, expand=True)
 
-        # 2. Analyze tips and clearance/empty slots
+        # 2. Analyze tips, clearance/empty slots, and per-slot volumes
         tips_info, empty_slots, active_slots = self._analyze_protocol_tips_and_slots(
             sequence=sequence,
             is_multichannel=is_multichannel,
             deck_setup=deck_setup,
             slot_descriptions=slot_descriptions
+        )
+        vol_info = self._analyze_protocol_slot_volumes(
+            sequence=sequence,
+            is_multichannel=is_multichannel,
+            deck_setup=deck_setup,
         )
 
         # 3. Empty Slots Alert Banner
@@ -3280,6 +3462,40 @@ class LIMSMasterApp:
             bg="#d1ecf1",
             fg="#0c5460"
         ).pack(anchor="w", pady=(2, 0))
+
+        # 4b. Volume Breakdown per Slot & Well
+        if vol_info["summary_lines"]:
+            vol_bg = "#fff3cd" if vol_info["warnings"] else "#e8f5e9"
+            vol_fg = "#721c24" if vol_info["warnings"] else "#1b5e20"
+            vol_box = tk.Frame(body, bg=vol_bg, relief="solid", bd=1, padx=12, pady=8)
+            vol_box.pack(fill=tk.X, pady=(0, 10))
+            tk.Label(
+                vol_box,
+                text="🧪 VOLUME TAKEN / NEEDED PER SLOT & WELL:",
+                font=("Arial", 9, "bold"),
+                bg=vol_bg,
+                fg=vol_fg
+            ).pack(anchor="w")
+            for v_line in vol_info["summary_lines"]:
+                tk.Label(
+                    vol_box,
+                    text=f"• {v_line}",
+                    font=("Arial", 8),
+                    bg=vol_bg,
+                    fg=vol_fg,
+                    wraplength=650,
+                    justify=tk.LEFT,
+                ).pack(anchor="w")
+            for w_line in vol_info["warnings"]:
+                tk.Label(
+                    vol_box,
+                    text=w_line,
+                    font=("Arial", 8, "bold"),
+                    bg=vol_bg,
+                    fg="#b02a37",
+                    wraplength=650,
+                    justify=tk.LEFT,
+                ).pack(anchor="w", pady=(2, 0))
 
         ttk.Label(
             body,
@@ -3782,7 +3998,7 @@ class LIMSMasterApp:
             messagebox.showerror("File Not Found", f"Could not locate {filename}")
             return
 
-        r3_ml = "~28 mL" if high_int == 8 else "~36 mL"
+        r3_note = "A6: 26 mL + A7: 2 mL" if high_int == 8 else "A6: 26 mL + A7: 9.7 mL"
         waste_ml = "~138 mL" if high_int == 8 else "~146 mL"
         deck_setup = {
             "Slot_1": "(Empty / Clearance)",
@@ -3797,7 +4013,7 @@ class LIMSMasterApp:
             "Slot_2": "Empty clearance zone",
             "Slot_3": "1000 µL Tip Rack (Col 1: 8 fresh tips kept mounted for the entire curve)",
             "Slot_4": "EHM Plate (Myriamed 48-Well in FOC48 imaging slot, 5x 500 µL mix)",
-            "Slot_5": f"7-Col Media Reservoir (A1-A3: 0 mM [~77 mL]; A4-A5: 1.8 mM [~34 mL]; A6-A7: {high_int} mM [{r3_ml}])",
+            "Slot_5": f"7-Col Reservoir (≤26 mL/lane: A1-A3 0 mM [26/26/24.6 mL]; A4-A5 1.8 mM [26/7.5 mL]; {high_int} mM [{r3_note}])",
             "Slot_6": f"Open Waste Trough ({waste_ml} liquid waste + final tip ejection at end)",
         }
         with open(target_path, "r") as f:
@@ -8871,13 +9087,23 @@ class LIMSMasterApp:
             or any("300" in str(s.get("label", "")).lower() or "300" in str(s.get("labware", "")).lower() for s in self.workflow_sequence)
         )
 
-        # Pre-Run Safety Check: Verify Tip Usage & Clearance Slots
+        # Pre-Run Safety Check: Verify Tip Usage, Slot Volumes & Clearance Slots
         tips_info, empty_slots, active_slots = self._analyze_protocol_tips_and_slots(self.workflow_sequence)
+        vol_info = self._analyze_protocol_slot_volumes(self.workflow_sequence)
         check_msg = ["PROTOCOL PRE-RUN SAFETY CHECK\n"]
         if tips_info:
             check_msg.append("🎯 TIP REQUIREMENTS:")
             for ti in tips_info:
                 check_msg.append(f"  • {ti}")
+            check_msg.append("")
+        if vol_info["summary_lines"]:
+            check_msg.append("🧪 VOLUME TAKEN / NEEDED PER SLOT & WELL:")
+            for vl in vol_info["summary_lines"]:
+                check_msg.append(f"  • {vl}")
+            if vol_info["warnings"]:
+                check_msg.append("")
+                for wl in vol_info["warnings"]:
+                    check_msg.append(f"  {wl}")
             check_msg.append("")
         if empty_slots:
             check_msg.append("⛔ SLOTS TO KEEP COMPLETELY EMPTY (CLEARANCE):")

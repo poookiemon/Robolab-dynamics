@@ -520,6 +520,35 @@ def test_ca2_curve_foc48(app):
         assert len(mixes) == 24 * 6 and all(m["slot"] == "Slot_4" and m["mix_cycles"] == 5 and m["mix_volume"] == 500.0 for m in mixes)
         assert res_asps and all(s["well"] in ("A1", "A2", "A3", "A4", "A5", "A6", "A7") for s in res_asps)
 
+        # Verify tip liquid capacity never exceeds 1000 uL/ch anywhere in the full protocol
+        held_ch = 0.0
+        for st_idx, st_chk in enumerate(seq):
+            act_chk = st_chk.get("action")
+            if act_chk == "Aspirate Media":
+                held_ch += float(st_chk.get("volume", 0.0) or 0.0)
+                assert held_ch <= 1000.0 + 1e-6, f"{fn} step {st_idx} overfills tip: {held_ch} uL/ch"
+            elif act_chk == "Dispense Media":
+                held_ch = max(0.0, held_ch - float(st_chk.get("volume", 0.0) or 0.0))
+
+        # Verify pre-run per-slot volume calculation keeps every Slot_5 well <= 26.0 mL (leaving >=4 mL dead vol in 30 mL wells)
+        vol_info = app._analyze_protocol_slot_volumes(
+            seq,
+            is_multichannel=True,
+            deck_setup={"Slot_3": "tip_rack_1000ul.json", "Slot_4": "myriamed_48_well.json", "Slot_5": "reservoir_7_column.json", "Slot_6": "waste_trough.json"},
+        )
+        assert not vol_info["warnings"], f"{fn} should have 0 capacity warnings under 26 mL cap, got {vol_info['warnings']}"
+        s5_wells = vol_info["slots"]["Slot_5"]["wells_aspirated_ml"]
+        assert all(w_ml <= 26.0 + 1e-4 for w_ml in s5_wells.values()), f"{fn} Slot_5 well exceeded 26.0 mL cap: {s5_wells}"
+        assert vol_info["slots"]["Slot_5"]["max_pull"] == (8, 900.0), f"Expected max pull (8, 900.0), got {vol_info['slots']['Slot_5']['max_pull']}"
+
+    # Verify capacity warnings fire cleanly if a protocol draws > 27 mL or > 30 mL from a Slot_5 7-col lane
+    warn_seq_near = [{"action": "Aspirate Media", "slot": "Slot_5", "well": "A1", "volume": 900.0, "labware": "reservoir_7_column.json", "eight_ch_symmetric": True, "mounted_channels": "A-H"}] * 4
+    warn_near = app._analyze_protocol_slot_volumes(warn_seq_near, is_multichannel=True, deck_setup={"Slot_5": "reservoir_7_column.json"})
+    assert any("NEAR 30 mL LIMIT" in w for w in warn_near["warnings"]), f"Expected near-30mL warning, got {warn_near}"
+    warn_seq_over = warn_seq_near + [{"action": "Aspirate Media", "slot": "Slot_5", "well": "A1", "volume": 900.0, "labware": "reservoir_7_column.json", "eight_ch_symmetric": True, "mounted_channels": "A-H"}]
+    warn_over = app._analyze_protocol_slot_volumes(warn_seq_over, is_multichannel=True, deck_setup={"Slot_5": "reservoir_7_column.json"})
+    assert any("OVER 30 mL CAPACITY" in w for w in warn_over["warnings"]), f"Expected over-30mL warning, got {warn_over}"
+
     # 3. Verify Slot_5 vs Slot_6 7-column reservoir coordinates
     app.lims.deck_labware.clear()
     for slot_n, lw_fn in [("Slot_3", "tip_rack_1000ul.json"), ("Slot_4", "myriamed_48_well.json"), ("Slot_5", "reservoir_7_column.json"), ("Slot_6", "waste_trough.json")]:

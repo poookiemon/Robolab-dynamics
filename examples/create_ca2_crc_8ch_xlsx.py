@@ -177,16 +177,16 @@ WASTE_TROUGH_LABWARE = "waste_trough.json"
 DEFAULT_WAIT_SEC: int = 180
 
 # Lab slots for FOC48 Ca2+ Curve (Slot_1/Slot_2 empty, Slot_3..6 active):
-#   Slot_3 = tips, Slot_4 = 48-well EHM (imaging), Slot_5 = 7-col reservoir (30 mL usable/lane),
+#   Slot_3 = tips, Slot_4 = 48-well EHM (imaging), Slot_5 = 7-col reservoir (26 mL usable/lane, leaving 4 mL dead vol in 30 mL lanes),
 #   Slot_6 = open waste trough (liquid waste + final tip ejection)
 FOC48_DECK_LANES: List[Tuple[str, str, str, str, float]] = [
-    ("Slot_5", "A1", RESERVOIR_7_LABWARE, "r1", 30.0),
-    ("Slot_5", "A2", RESERVOIR_7_LABWARE, "r1", 30.0),
-    ("Slot_5", "A3", RESERVOIR_7_LABWARE, "r1", 30.0),
-    ("Slot_5", "A4", RESERVOIR_7_LABWARE, "r2", 30.0),
-    ("Slot_5", "A5", RESERVOIR_7_LABWARE, "r2", 30.0),
-    ("Slot_5", "A6", RESERVOIR_7_LABWARE, "r3", 30.0),
-    ("Slot_5", "A7", RESERVOIR_7_LABWARE, "r3", 30.0),
+    ("Slot_5", "A1", RESERVOIR_7_LABWARE, "r1", 26.0),
+    ("Slot_5", "A2", RESERVOIR_7_LABWARE, "r1", 26.0),
+    ("Slot_5", "A3", RESERVOIR_7_LABWARE, "r1", 26.0),
+    ("Slot_5", "A4", RESERVOIR_7_LABWARE, "r2", 26.0),
+    ("Slot_5", "A5", RESERVOIR_7_LABWARE, "r2", 26.0),
+    ("Slot_5", "A6", RESERVOIR_7_LABWARE, "r3", 26.0),
+    ("Slot_5", "A7", RESERVOIR_7_LABWARE, "r3", 26.0),
     ("Slot_6", "A1", WASTE_TROUGH_LABWARE, "waste", 1000.0),
 ]
 DECK_LANES: List[Tuple[str, str, str, str, float]] = [

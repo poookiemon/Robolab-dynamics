@@ -700,24 +700,24 @@
     "mode": "auto",
     "slot": "Slot_5",
     "well": "A1",
-    "volume": 750.0,
+    "volume": 250.0,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 2/24 (Step 2)] 0.6->0.2 mM ASPIRATE 750 uL/ch from Slot_5 A1 [Res 1 [0 mM]] -> 6x150 uL"
+    "label": "[Ca Curve 2/24 (Step 2)] 0.6->0.2 mM ASPIRATE 250 uL/ch from Slot_5 A1 [Res 1 [0 mM]] -> 6x150 uL"
   },
   {
     "action": "Aspirate Media",
     "mode": "auto",
     "slot": "Slot_5",
     "well": "A2",
-    "volume": 150.0,
+    "volume": 650.0,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 2/24 (Step 2)] 0.6->0.2 mM ASPIRATE 150 uL/ch from Slot_5 A2 [Res 1 [0 mM]] -> 6x150 uL"
+    "label": "[Ca Curve 2/24 (Step 2)] 0.6->0.2 mM ASPIRATE 650 uL/ch from Slot_5 A2 [Res 1 [0 mM]] -> 6x150 uL"
   },
   {
     "action": "Dispense Media",
@@ -3490,12 +3490,24 @@
     "mode": "auto",
     "slot": "Slot_5",
     "well": "A4",
-    "volume": 562.2,
+    "volume": 266.8,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 11/24 (Step 11)] 1.00005->1.1 mM ASPIRATE 562.2 uL/ch from Slot_5 A4 [Res 2 [1.8 mM]] -> 6x93.7 uL"
+    "label": "[Ca Curve 11/24 (Step 11)] 1.00005->1.1 mM ASPIRATE 266.8 uL/ch from Slot_5 A4 [Res 2 [1.8 mM]] -> 6x93.7 uL"
+  },
+  {
+    "action": "Aspirate Media",
+    "mode": "auto",
+    "slot": "Slot_5",
+    "well": "A5",
+    "volume": 295.4,
+    "labware": "reservoir_7_column.json",
+    "eight_ch_symmetric": true,
+    "mounted_channels": "A-H",
+    "track_liquid": false,
+    "label": "[Ca Curve 11/24 (Step 11)] 1.00005->1.1 mM ASPIRATE 295.4 uL/ch from Slot_5 A5 [Res 2 [1.8 mM]] -> 6x93.7 uL"
   },
   {
     "action": "Dispense Media",
@@ -3768,25 +3780,13 @@
     "action": "Aspirate Media",
     "mode": "auto",
     "slot": "Slot_5",
-    "well": "A4",
-    "volume": 204.6,
-    "labware": "reservoir_7_column.json",
-    "eight_ch_symmetric": true,
-    "mounted_channels": "A-H",
-    "track_liquid": false,
-    "label": "[Ca Curve 12/24 (Step 12)] 1.09999->1.2 mM ASPIRATE 204.6 uL/ch from Slot_5 A4 [Res 2 [1.8 mM]] -> 6x107.1 uL"
-  },
-  {
-    "action": "Aspirate Media",
-    "mode": "auto",
-    "slot": "Slot_5",
     "well": "A5",
-    "volume": 438.0,
+    "volume": 642.6,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 12/24 (Step 12)] 1.09999->1.2 mM ASPIRATE 438 uL/ch from Slot_5 A5 [Res 2 [1.8 mM]] -> 6x107.1 uL"
+    "label": "[Ca Curve 12/24 (Step 12)] 1.09999->1.2 mM ASPIRATE 642.6 uL/ch from Slot_5 A5 [Res 2 [1.8 mM]] -> 6x107.1 uL"
   },
   {
     "action": "Dispense Media",
@@ -6571,12 +6571,24 @@
     "mode": "auto",
     "slot": "Slot_5",
     "well": "A6",
-    "volume": 642.6,
+    "volume": 398.8,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 22/24 (Step 22)] 4.50008->5 mM ASPIRATE 642.6 uL/ch from Slot_5 A6 [Res 3 [8 mM]] -> 6x107.1 uL"
+    "label": "[Ca Curve 22/24 (Step 22)] 4.50008->5 mM ASPIRATE 398.8 uL/ch from Slot_5 A6 [Res 3 [8 mM]] -> 6x107.1 uL"
+  },
+  {
+    "action": "Aspirate Media",
+    "mode": "auto",
+    "slot": "Slot_5",
+    "well": "A7",
+    "volume": 243.8,
+    "labware": "reservoir_7_column.json",
+    "eight_ch_symmetric": true,
+    "mounted_channels": "A-H",
+    "track_liquid": false,
+    "label": "[Ca Curve 22/24 (Step 22)] 4.50008->5 mM ASPIRATE 243.8 uL/ch from Slot_5 A7 [Res 3 [8 mM]] -> 6x107.1 uL"
   },
   {
     "action": "Dispense Media",
@@ -6862,12 +6874,24 @@
     "mode": "auto",
     "slot": "Slot_5",
     "well": "A2",
-    "volume": 900.0,
+    "volume": 500.0,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 23/24 (Step 23)] 4.99987->3.3 mM ASPIRATE 900 uL/ch from Slot_5 A2 [Res 1 [0 mM]] -> 6x150 uL"
+    "label": "[Ca Curve 23/24 (Step 23)] 4.99987->3.3 mM ASPIRATE 500 uL/ch from Slot_5 A2 [Res 1 [0 mM]] -> 6x150 uL"
+  },
+  {
+    "action": "Aspirate Media",
+    "mode": "auto",
+    "slot": "Slot_5",
+    "well": "A3",
+    "volume": 400.0,
+    "labware": "reservoir_7_column.json",
+    "eight_ch_symmetric": true,
+    "mounted_channels": "A-H",
+    "track_liquid": false,
+    "label": "[Ca Curve 23/24 (Step 23)] 4.99987->3.3 mM ASPIRATE 400 uL/ch from Slot_5 A3 [Res 1 [0 mM]] -> 6x150 uL"
   },
   {
     "action": "Dispense Media",
@@ -6950,25 +6974,13 @@
     "action": "Aspirate Media",
     "mode": "auto",
     "slot": "Slot_5",
-    "well": "A2",
-    "volume": 600.0,
-    "labware": "reservoir_7_column.json",
-    "eight_ch_symmetric": true,
-    "mounted_channels": "A-H",
-    "track_liquid": false,
-    "label": "[Ca Curve 23/24 (Step 23)] 4.99987->3.3 mM ASPIRATE 600 uL/ch from Slot_5 A2 [Res 1 [0 mM]] -> 6x105 uL"
-  },
-  {
-    "action": "Aspirate Media",
-    "mode": "auto",
-    "slot": "Slot_5",
     "well": "A3",
-    "volume": 30.0,
+    "volume": 630.0,
     "labware": "reservoir_7_column.json",
     "eight_ch_symmetric": true,
     "mounted_channels": "A-H",
     "track_liquid": false,
-    "label": "[Ca Curve 23/24 (Step 23)] 4.99987->3.3 mM ASPIRATE 30 uL/ch from Slot_5 A3 [Res 1 [0 mM]] -> 6x105 uL"
+    "label": "[Ca Curve 23/24 (Step 23)] 4.99987->3.3 mM ASPIRATE 630 uL/ch from Slot_5 A3 [Res 1 [0 mM]] -> 6x105 uL"
   },
   {
     "action": "Dispense Media",

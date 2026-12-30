@@ -177,7 +177,7 @@ def test_gui_loading():
         assert hasattr(app, "lbl_deck_summary"), "lbl_deck_summary missing on Tab 4 run_frame"
         app._update_deck_and_tip_preview()
         summary_text = app.lbl_deck_summary.cget("text")
-        assert "Tips Needed" in summary_text and "KEEP EMPTY" in summary_text, f"Summary widget text malformed: {summary_text}"
+        assert "Tips Needed" in summary_text and "KEEP EMPTY" in summary_text and "Volumes:" in summary_text, f"Summary widget text malformed: {summary_text}"
         print(f"PASS: Tab 4 Live Deck & Tip Summary: {summary_text.replace(chr(10), ' | ')}")
 
         # 7. Test Single-Source Hardware Selection in '1. Jog & Hardware' & Strict Protocol Runner Filtering
