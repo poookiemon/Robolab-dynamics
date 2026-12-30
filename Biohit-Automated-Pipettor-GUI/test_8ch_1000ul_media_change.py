@@ -824,9 +824,11 @@ def test_ca2_curve_foc48(app):
             os.makedirs(os.path.join(exp_cyt, "20261230_ca_curve_plate_A"), exist_ok=True)
             os.makedirs(os.path.join(exp_cyt, "20261230_ca_curve_plate_B"), exist_ok=True)
 
-            # Fake FOC48 executable inside import_dir
+            # Fake FOC48 executables inside import_dir (dated FOC48_20240227.exe must beat FOC48_autoOrgan.exe)
             fake_exe = os.path.join(imp_dir, "FOC48_20240227.exe")
             with open(fake_exe, "w") as f:
+                f.write("")
+            with open(os.path.join(imp_dir, "FOC48_autoOrgan.exe"), "w") as f:
                 f.write("")
 
             with open(os.path.join(imp_dir, "myrPlate.xml"), "w") as f:
@@ -857,6 +859,14 @@ def test_ca2_curve_foc48(app):
             cyt_params = _fa.parse_xml_parameters("myrPlate_cyt_0.xml")
             assert cyt_params["duration"] == 30 and cyt_params["saveTime"] == 10
             assert cyt_params["exportPath"] == exp_cyt
+
+            # Exact folder matching must beat legacy 17a/17b substring shortcuts
+            idx_exact = _fa.resolve_experiment_index(
+                "20261217b_ca_curve",
+                ["[20260917b_autoorgan_plate_2]", "[20261217b_ca_curve]"],
+                export_path=exp_cyt,
+            )
+            assert idx_exact == 1, f"Expected exact match Row 1 for 20261217b_ca_curve, got {idx_exact}"
 
             # GUI combobox dynamic plate refresh + config.json per-protocol persistence
             app.loaded_protocol_name = "[8-CH] Ca2+ Curve (8 mM High-Ca) + Wait & FOC48"

@@ -97,16 +97,25 @@ def get_default_paths(xml_path=None, import_dir=None):
     candidates_foc = []
     if os.path.isdir(imp_dir):
         try:
-            imp_exes = sorted(
-                [
-                    os.path.join(imp_dir, f)
-                    for f in os.listdir(imp_dir)
-                    if f.lower().startswith('foc48') and f.lower().endswith('.exe')
-                    and os.path.isfile(os.path.join(imp_dir, f))
-                ],
+            all_exes = [
+                os.path.join(imp_dir, f)
+                for f in os.listdir(imp_dir)
+                if f.lower().startswith('foc48') and f.lower().endswith('.exe')
+                and os.path.isfile(os.path.join(imp_dir, f))
+            ]
+            # Prefer dated FOC48_YYYYMMDD.exe (e.g. FOC48_20240227.exe from FOC48.bat) newest-first,
+            # before generic FOC48_autoOrgan.exe or desktop shortcuts.
+            dated_exes = sorted(
+                [p for p in all_exes if re.search(r'foc48_\d{8}\.exe$', os.path.basename(p), re.IGNORECASE)],
+                key=lambda p: os.path.basename(p).lower(),
                 reverse=True,
             )
-            candidates_foc.extend(imp_exes)
+            other_exes = sorted(
+                [p for p in all_exes if p not in dated_exes],
+                key=lambda p: os.path.basename(p).lower(),
+                reverse=True,
+            )
+            candidates_foc.extend(dated_exes + other_exes)
         except Exception:
             pass
 
@@ -373,6 +382,14 @@ def resolve_experiment_index(experiment_query, listbox_items, export_path=None, 
         log(f"[FOC48] Numeric Experiment query '{raw}' -> Selecting Row {idx} (#{raw} in list).")
         return idx
 
+    # First check exact full folder name match (ignoring brackets) BEFORE legacy 17a/17b shortcuts
+    if candidate_names:
+        raw_clean = raw.strip("[]").lower()
+        for idx, name in enumerate(candidate_names):
+            if name.strip("[]").lower() == raw_clean:
+                log(f"[FOC48] Exact matched Experiment '{name}' at Row {idx} for query '{raw}'.")
+                return idx
+
     # Check explicit Plate 1 / Plate 2 / 17a / 17b shortcuts
     search_token = None
     fallback_idx = 0
@@ -427,7 +444,7 @@ def is_process_running(pid):
         kernel32.CloseHandle(h_proc)
 
 
-def handle_save_dialog(experiment_query="", logger=None, timeout=45.0, init_delay=5.0, preferred_pid=None):
+def handle_save_dialog(experiment_query="", logger=None, timeout=45.0, init_delay=5.0, preferred_pid=None, xml_path=None, export_path=None):
     """
     Waits for the FOC48 'Save' dialog to appear and stabilize, then:
       1. Selects the target Experiment in the left ListBox (e.g. [20260917b] or [20260917a]).
@@ -502,8 +519,9 @@ def handle_save_dialog(experiment_query="", logger=None, timeout=45.0, init_dela
     listboxes.sort(key=lambda c: c['rect'][0])
     log(f"[FOC48] Detected {len(children)} child controls ({len(listboxes)} ListBoxes).")
 
-    xml_params = parse_xml_parameters()
-    export_path = xml_params.get('exportPath')
+    if not export_path:
+        xml_params = parse_xml_parameters(xml_path=xml_path)
+        export_path = xml_params.get('exportPath')
 
     # --- STEP 1: SELECT EXPERIMENT (Left ListBox) ---
     if len(listboxes) >= 1:
@@ -711,6 +729,8 @@ def execute_foc48_measurement(plate_name="", xml_path=None, logger=None, import_
         timeout=45.0,
         init_delay=5.0,
         preferred_pid=launched_proc.pid if launched_proc else None,
+        xml_path=chosen_xml,
+        export_path=export_path,
     )
     if not foc_pid and launched_proc:
         foc_pid = launched_proc.pid

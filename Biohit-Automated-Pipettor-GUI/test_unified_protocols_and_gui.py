@@ -412,13 +412,15 @@ def test_gui_loading():
                 )
                 assert spd_hw.z_speed == 9, f"Expected independent Z speed level 9 (100%), got z={spd_hw.z_speed}"
 
-                app.z_speed_var.set(55)
-                app.lims.hw.move_to(100.0, 80.0, 20.0, speed=app.speed_var.get())
+                app.z_speed_var.set(55.4)
+                app.speed_var.set(35.6)
+                app.lims.hw.move_to(100.0, 80.0, 20.0, speed=app._safe_get_speed())
                 assert spd_hw.x_speed == 3 and spd_hw.y_speed == 3
                 assert spd_hw.z_speed == 4, f"Expected Z speed level 4 (55%), got z={spd_hw.z_speed}"
             finally:
                 app.lims.hw.is_initialized = prev_init
                 app.lims.pipettor.hardware = None
+                app.speed_var.set(35)
                 app.z_speed_var.set(100)
             print("PASS: Separate XY Speed (35% -> Lvl 3/9) and Z Speed (100% -> Lvl 9/9) verified independently.")
         finally:

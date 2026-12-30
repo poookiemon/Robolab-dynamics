@@ -2050,9 +2050,9 @@ class LIMSMasterApp:
             if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "get_kinematic_speeds")
             else (35, 100)
         )
-        self.speed_var = tk.IntVar(value=init_xy_spd)
+        self.speed_var = tk.DoubleVar(value=float(init_xy_spd))
         self.xy_speed_var = self.speed_var
-        self.z_speed_var = tk.IntVar(value=init_z_spd)
+        self.z_speed_var = tk.DoubleVar(value=float(init_z_spd))
         if getattr(self, "lims", None) and getattr(self.lims, "hw", None):
             self.lims.hw.z_speed_pct = init_z_spd
 
@@ -2208,15 +2208,15 @@ class LIMSMasterApp:
 
     def _safe_get_speed(self):
         try:
-            return float(self.speed_var.get())
+            return float(max(1, min(100, int(round(float(self.speed_var.get()))))))
         except Exception:
             return 35.0
 
     def _safe_get_z_speed(self):
         try:
             if hasattr(self, "z_speed_var"):
-                return float(self.z_speed_var.get())
-            return float(self.speed_var.get())
+                return float(max(1, min(100, int(round(float(self.z_speed_var.get()))))))
+            return float(max(1, min(100, int(round(float(self.speed_var.get()))))))
         except Exception:
             return 100.0
 
@@ -5448,7 +5448,7 @@ class LIMSMasterApp:
                     hw.move_z(0)
                     t_coords = self._resolve_step_xy({"action": "Pick Up Tip", "eight_ch_symmetric": True}, "Slot_4", "A1")
                     if t_coords:
-                        self.lims.hw.move_to(t_coords[0], t_coords[1], 0, speed=50)
+                        self.lims.hw.move_to(t_coords[0], t_coords[1], 0, speed=self._safe_get_speed())
                     hw.move_z(approach_z)
                     hw.pick_tip(collar_z + extra_press)
                     hw.move_z(0)
@@ -5461,7 +5461,7 @@ class LIMSMasterApp:
                     coords = self._calculate_xy(s, w)
                 tx, ty = coords if coords else (0.0, 0.0)
 
-                self.lims.hw.move_to(tx, ty, 0, speed=50)
+                self.lims.hw.move_to(tx, ty, 0, speed=self._safe_get_speed())
                 if self.lims.pipettor.hardware:
                     self.lims.pipettor.hardware.move_z(nom_z)
 
@@ -5568,7 +5568,7 @@ class LIMSMasterApp:
                 discard_z = float(self.calibrated_heights.get("tip_rack_discard_z", 40.50))
                 t_coords = self._resolve_step_xy({"action": "Discard Tip", "eight_ch_symmetric": True}, "Slot_4", "A12")
                 if t_coords:
-                    self.lims.hw.move_to(t_coords[0], t_coords[1], 0, speed=50)
+                    self.lims.hw.move_to(t_coords[0], t_coords[1], 0, speed=self._safe_get_speed())
                 if self.lims.pipettor.hardware:
                     self.lims.pipettor.hardware.move_z(discard_z)
                     self.lims.pipettor.hardware.eject_tip()
@@ -6856,7 +6856,7 @@ class LIMSMasterApp:
                             coords = (150.0, 150.0)
 
                     cx, cy = coords
-                    self.lims.hw.move_to(cx, cy, 0, speed=50)
+                    self.lims.hw.move_to(cx, cy, 0, speed=self._safe_get_speed())
 
                     clear_z = 20.0
                     if self.lims.pipettor.hardware:
@@ -10575,6 +10575,7 @@ class LIMSMasterApp:
 
             self._finalize_session_log(final_status)
             self.run_foc_experiment = None
+            self.run_foc_xml_path = None
             self.run_incubate_wait_override_sec = None
             self.is_running = False
             self.root.after(0, lambda: self.update_ui_state(False))
