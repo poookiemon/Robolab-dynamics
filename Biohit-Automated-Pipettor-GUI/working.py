@@ -26,9 +26,11 @@ class DeckSlot:
     name: str
     x_abs: float
     y_abs: float
-    width_mm: float
-    height_mm: float
+    width_mm: float = 127.8
+    height_mm: float = 85.5
     z_offset: float = 0.0
+    aspirate_height_mm: float = 8.0
+    adapter_height_mm: float = 0.0
 
 
 @dataclass
@@ -350,20 +352,56 @@ class BiohitInterface:
                         pass
 
             if comm is not None:
+                def _probe_usb_obj(obj) -> Optional[str]:
+                    if obj is None:
+                        return None
+                    for sym_attr in ("SymbolicName", "GetSymbolicName", "GetHarwareId", "DevicePath", "LIBUSB_NAME", "Name"):
+                        try:
+                            raw = getattr(obj, sym_attr, None)
+                            raw = raw() if callable(raw) else raw
+                            extracted = self._extract_serial_from_usb_path(str(raw or ""))
+                            if extracted:
+                                return extracted
+                        except Exception:
+                            pass
+                    try:
+                        props = getattr(obj, "mDeviceProperties", None)
+                        if props is not None:
+                            for key_name in ("HardwareId", "SymbolicName", "SerialNumber"):
+                                try:
+                                    val = props[key_name]
+                                    extracted = self._extract_serial_from_usb_path(str(val or ""))
+                                    if extracted:
+                                        return extracted
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+                    return None
+
                 try:
                     usb_list = getattr(comm, "LibUsbList", None) or getattr(comm, "mLibUsbList", None)
-                    usb_items = list(usb_list) if usb_list is not None else []
-                    for dev in usb_items:
-                        for sym_attr in ("SymbolicName", "DevicePath", "Name", "LIBUSB_NAME"):
-                            try:
-                                raw = getattr(dev, sym_attr, None)
-                                raw = raw() if callable(raw) else raw
-                                extracted = self._extract_serial_from_usb_path(str(raw or ""))
-                                if extracted:
-                                    self.machine_id = extracted
-                                    return self.machine_id
-                            except Exception:
-                                pass
+                    if usb_list is not None:
+                        direct_id = _probe_usb_obj(usb_list)
+                        if direct_id:
+                            self.machine_id = direct_id
+                            return self.machine_id
+                        usb_items = []
+                        try:
+                            usb_items = list(usb_list)
+                        except TypeError:
+                            cnt = getattr(usb_list, "Count", None)
+                            if isinstance(cnt, int) and cnt > 0:
+                                for idx in range(cnt):
+                                    try:
+                                        usb_items.append(usb_list[idx])
+                                    except Exception:
+                                        pass
+                        for dev in usb_items:
+                            dev_id = _probe_usb_obj(dev)
+                            if dev_id:
+                                self.machine_id = dev_id
+                                return self.machine_id
                 except Exception:
                     pass
 
@@ -400,10 +438,27 @@ class BiohitInterface:
             try:
                 import winreg
                 with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\libusb0\Enum") as key:
-                    val, _ = winreg.QueryValueEx(key, "0")
-                    extracted = self._extract_serial_from_usb_path(str(val or ""))
-                    if extracted:
-                        self.machine_id = extracted
+                    try:
+                        count, _ = winreg.QueryValueEx(key, "Count")
+                        count = int(count)
+                    except Exception:
+                        count = 4
+                    fallback_id = None
+                    for idx in range(max(1, min(count, 16))):
+                        try:
+                            val, _ = winreg.QueryValueEx(key, str(idx))
+                        except Exception:
+                            continue
+                        val_str = str(val or "")
+                        extracted = self._extract_serial_from_usb_path(val_str)
+                        if extracted:
+                            if "vid_199d" in val_str.lower() or "biohit" in val_str.lower():
+                                self.machine_id = extracted
+                                return self.machine_id
+                            if fallback_id is None:
+                                fallback_id = extracted
+                    if fallback_id:
+                        self.machine_id = fallback_id
                         return self.machine_id
             except Exception:
                 pass

@@ -442,11 +442,20 @@ class MachineProfileManager:
         if machine_id:
             target_ids.append(cls.sanitize_machine_id(machine_id))
         else:
-            if cls._active_hardware_machine_id:
-                active_cfg = _read_json_safe(cls.get_machine_config_path(cls._active_hardware_machine_id))
-                if not active_cfg or cls._match_profile_id(active_cfg.get("profile_id")) == pid:
-                    target_ids.append(cls._active_hardware_machine_id)
-            target_ids.append(cls.sanitize_machine_id(pid))
+            # Preserve active hardware / last_machine config when it belongs to this profile_id
+            for cand_id in (cls._active_hardware_machine_id, cls.get_active_machine_id()):
+                if not cand_id:
+                    continue
+                cand_cfg = _read_json_safe(cls.get_machine_config_path(cand_id))
+                if cand_cfg and cls._match_profile_id(cand_cfg.get("profile_id")) == pid:
+                    if cand_id not in target_ids:
+                        target_ids.append(cand_id)
+                elif cand_id == cls._active_hardware_machine_id and not cand_cfg:
+                    if cand_id not in target_ids:
+                        target_ids.append(cand_id)
+            pid_safe = cls.sanitize_machine_id(pid)
+            if pid_safe not in target_ids:
+                target_ids.append(pid_safe)
 
         for idx, tid in enumerate(dict.fromkeys(target_ids)):
             m_path = cls.get_machine_config_path(tid)

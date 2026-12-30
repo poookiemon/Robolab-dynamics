@@ -342,7 +342,49 @@ def test_gui_loading():
                 startup = app.profile_manager.ensure_startup_configs()
                 assert startup["config"]["last_machine"] == "BH300_SN9988"
                 assert abs(startup["machine_config"]["calibrated_heights"]["plate96_aspirate_z"] - 99.15) < 1e-4
-                print(f"PASS: Machine ID '{got_id}' retrieved -> config.json & config.{got_id}.json loaded cleanly.")
+
+                # Offline calibration save BEFORE reconnecting must still update config.BH300_SN9988.json & keep last_machine
+                app.calibrated_heights["plate96_aspirate_z"] = 99.25
+                app.profile_manager.save_profile(app.calibrated_heights, app.active_profile_id)
+                with open(main_cfg_p, "r") as f:
+                    assert json.load(f)["last_machine"] == "BH300_SN9988", "Offline save detached from hardware machine ID!"
+                with open(mach_cfg_p, "r") as f:
+                    assert abs(json.load(f)["calibrated_heights"]["plate96_aspirate_z"] - 99.25) < 1e-4
+
+                # Non-iterable single-object .NET LibUsbList must also extract serial cleanly
+                class _SingleLibUsbObj:
+                    SymbolicName = r"\\?\usb#vid_199d&pid_0001#BH1000_SINGLE77#{a5dcbf10}"
+                class _SingleComm:
+                    LibUsbList = _SingleLibUsbObj()
+                class _SingleCtrl:
+                    Comm = _SingleComm()
+                class _SingleInst:
+                    Control = _SingleCtrl()
+                class _SingleHw:
+                    _Pipettor__instrument = _SingleInst()
+                app.lims.pipettor.hardware = _SingleHw()
+                assert app.lims.hw.retrieve_machine_id() == "BH1000_SINGLE77"
+                print(f"PASS: Machine ID '{got_id}' & single-object LibUsbList retrieved -> config.json & config.{got_id}.json persisted cleanly.")
+
+            # 9. Verify Deck Setup UI removed SBS Width/Height and uses Aspirate Height & Adapter Height without touching finalized depths
+            assert "width_mm" not in app.entries and "height_mm" not in app.entries, "SBS Width/Height must be removed from Deck Setup entries"
+            assert "aspirate_height_mm" in app.entries and "adapter_height_mm" in app.entries, "Aspirate Height & Adapter Height entries missing"
+            app.selected_slot_name = "Slot_4"
+            app._populate_slot_entries(app.lims.deck_slots["Slot_4"])
+            assert float(app.entries["aspirate_height_mm"].get()) == 8.0
+            app.entries["aspirate_height_mm"].set("8.5")
+            app.entries["adapter_height_mm"].set("60.0")
+            assert app.lims.deck_slots["Slot_4"].aspirate_height_mm == 8.5
+            assert app.lims.deck_slots["Slot_4"].adapter_height_mm == 60.0
+            assert abs(app.deck_manager.slots["Slot_4"].adapter.height_mm - 60.0) < 1e-6
+            # Finalized Machine 1 Slot_4 EHM calibrated depth MUST stay untouched (35.48 mm)
+            app.switch_machine_profile("machine_1_8x1000", save_to_disk=False)
+            app.lims.deck_slots["Slot_4"].adapter_height_mm = 60.0
+            app.lims.deck_slots["Slot_4"].aspirate_height_mm = 8.0
+            app.sync_deck_manager()
+            z_ehm_s4 = app._calculate_z("Aspirate Media", app.lims.deck_labware["Slot_4"], "A1", "auto", 0.0, "Slot_4")
+            assert abs(z_ehm_s4 - 35.48) < 1e-4, f"Finalized Slot_4 EHM depth altered! Got {z_ehm_s4}"
+            print("PASS: Deck Setup Width/Height replaced with Aspirate Height (8 mm) & Adapter Height (60 mm); finalized depths untouched.")
         finally:
             app.lims.pipettor.hardware = None
             app.profile_manager._active_hardware_machine_id = None

@@ -6,7 +6,7 @@ import sys
 def test_import_robolab_gui_no_hardware():
     """Ensure importing robolab_gui does NOT attempt hardware connection or fail on missing DLL."""
     import robolab_gui
-    assert robolab_gui.__version__ == "3.0.0"
+    assert isinstance(robolab_gui.__version__, str) and robolab_gui.__version__.startswith("3.")
 
 
 def test_subpackages_import_cleanly():

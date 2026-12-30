@@ -107,11 +107,14 @@ class LIMSMasterApp:
             if MachineProfileManager and hasattr(MachineProfileManager, "has_persisted_profile_id")
             else True
         )
+        self._startup_deck_workspace = None
         if MachineProfileManager and hasattr(MachineProfileManager, "ensure_startup_configs"):
             startup_bundle = MachineProfileManager.ensure_startup_configs()
             m_cfg = startup_bundle.get("machine_config") or {}
             self.active_machine_id = m_cfg.get("machine_id") or MachineProfileManager.get_active_machine_id()
             self.active_profile_id = m_cfg.get("profile_id") or MachineProfileManager.get_active_profile_id()
+            if isinstance(m_cfg.get("deck_workspace"), dict) and m_cfg.get("deck_workspace"):
+                self._startup_deck_workspace = m_cfg["deck_workspace"]
         else:
             self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_1_8x1000"
             self.active_machine_id = self.active_profile_id
@@ -285,7 +288,10 @@ class LIMSMasterApp:
         self.logger.info(f"System Boot: {hw_mode} | Tracking bypassed. Pure kinematics engaged.")
 
         self.root.update()
-        self.emergency_reset()
+        if getattr(self, "_startup_deck_workspace", None):
+            self._apply_workspace_dict(self._startup_deck_workspace)
+        else:
+            self.emergency_reset()
 
         # Prompt operator to identify workstation on first launch if no local config existed
         if getattr(self, "_prompt_station_on_boot", False):
@@ -2651,9 +2657,15 @@ class LIMSMasterApp:
         ttk.Button(pane_l, text="Remove from Deck \u2190", command=self.remove_slot).pack(fill=tk.X, pady=2)
         ttk.Button(pane_l, text="EMERGENCY RESET", command=self.emergency_reset).pack(fill=tk.X, pady=30)
 
+        self._slot_entry_fields = [
+            ("X Coord", "x_abs"),
+            ("Y Coord", "y_abs"),
+            ("Height (from plate bottom, mm)", "aspirate_height_mm"),
+            ("Adapter Height (spacers, mm)", "adapter_height_mm"),
+            ("Z Floor Offset (+mm)", "z_offset"),
+        ]
         self.entries = {}
-        for lab, key in [("X Coord", "x_abs"), ("Y Coord", "y_abs"), ("Width", "width_mm"), ("Height", "height_mm"),
-                         ("Z Floor Offset (+mm)", "z_offset")]:
+        for lab, key in self._slot_entry_fields:
             ttk.Label(pane_m, text=lab).pack(anchor="w")
             v = tk.StringVar()
             e = ttk.Entry(pane_m, textvariable=v)
@@ -6475,7 +6487,21 @@ class LIMSMasterApp:
             self.deck_manager = DeckManager()
 
         for slot_name, slot_obj in self.lims.deck_slots.items():
-            adapter = ADAPTER_90MM_BLOCK if slot_name in ("Slot_1", "Slot_2") else ADAPTER_NONE
+            default_adapter_h = 90.0 if slot_name in ("Slot_1", "Slot_2") else 0.0
+            raw_adapter_h = float(getattr(slot_obj, "adapter_height_mm", default_adapter_h) or 0.0)
+            if abs(raw_adapter_h) <= 1e-6:
+                adapter = ADAPTER_NONE
+            elif abs(raw_adapter_h - 90.0) <= 1e-6:
+                adapter = ADAPTER_90MM_BLOCK
+            elif abs(raw_adapter_h - 45.0) <= 1e-6:
+                adapter = ADAPTER_45MM_BLOCK
+            else:
+                adapter = HeightAdapter(
+                    f"{raw_adapter_h:g}mm Spacer",
+                    raw_adapter_h,
+                    0.0,
+                    f"Custom {raw_adapter_h:g}mm spacer/adapter height",
+                )
 
             labware_obj = self.lims.deck_labware.get(slot_name)
             if not labware_obj:
@@ -6986,15 +7012,26 @@ class LIMSMasterApp:
             return slot_obj.y_abs < 40.0
         return slot_name in ("Slot_1", "Slot_2")
 
-    def _slot_a1_origin(self, slot_name):
-        is_300ul = (
-            ("300" in getattr(self, "active_profile_id", ""))
+    def _is_machine_3_300ul_active(self) -> bool:
+        """Return True ONLY when Machine 3 (300 uL single-channel) is active (never hijacked by stale protocol names on M1/M2)."""
+        pid = str(getattr(self, "active_profile_id", "") or "").lower()
+        if "300" in pid or "machine_3" in pid:
+            return True
+        if "1000" in pid or "10ul" in pid or "machine_1" in pid or "machine_2" in pid:
+            return False
+        pip = getattr(getattr(self, "lims", None), "pipettor", None)
+        if pip and getattr(pip, "multichannel", False):
+            return False
+        return bool(
+            ("300" in str(getattr(self, "head_mode_var", tk.StringVar()).get()).lower())
+            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
             or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
             or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
-            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
-            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
-            or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 0) == 300.0)
+            or (pip and float(getattr(pip, "tip_volume", 0.0)) == 300.0)
         )
+
+    def _slot_a1_origin(self, slot_name):
+        is_300ul = self._is_machine_3_300ul_active()
         if is_300ul:
             origins_300 = {
                 "Slot_1": (235.05, 5.27),
@@ -7099,14 +7136,7 @@ class LIMSMasterApp:
         return None
 
     def _calculate_xy(self, slot_name, well_id):
-        is_300ul = (
-            ("300" in getattr(self, "active_profile_id", ""))
-            or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
-            or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
-            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
-            or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
-            or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 0) == 300.0)
-        )
+        is_300ul = self._is_machine_3_300ul_active()
         is_10ul = not is_300ul and (
             ("10ul" in getattr(self, "active_profile_id", ""))
             or (getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) <= 10.0 and getattr(self.lims.pipettor, "multichannel", False))
@@ -7556,13 +7586,12 @@ class LIMSMasterApp:
 
         # Persistent 8-channel / calibrated heights memory lookup (GUI remembers operator depths)
         if hasattr(self, 'calibrated_heights'):
-            is_300ul = (
-                ("300" in getattr(self, "active_profile_id", ""))
-                or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
-                or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
-                or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
-                or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
-                or (not is_8ch and getattr(getattr(self, "lims", None), "pipettor", None) and getattr(self.lims.pipettor, "tip_volume", 200) >= 200.0)
+            is_300ul = self._is_machine_3_300ul_active() or (
+                not is_8ch
+                and "1000" not in str(getattr(self, "active_profile_id", "")).lower()
+                and "10ul" not in str(getattr(self, "active_profile_id", "")).lower()
+                and getattr(getattr(self, "lims", None), "pipettor", None)
+                and getattr(self.lims.pipettor, "tip_volume", 200) >= 200.0
             )
             is_10ul = not is_300ul and (
                 ("10ul" in getattr(self, "active_profile_id", ""))
@@ -10444,10 +10473,23 @@ class LIMSMasterApp:
     def sync_to_backend(self, k, var):
         if self.selected_slot_name and not self.dragging_slot:
             try:
-                setattr(self.lims.deck_slots[self.selected_slot_name], k, float(var.get()));
+                setattr(self.lims.deck_slots[self.selected_slot_name], k, float(var.get()))
+                if k in ("adapter_height_mm", "aspirate_height_mm"):
+                    self.sync_deck_manager()
                 self.draw_deck()
-            except:
+            except Exception:
                 pass
+
+    def _populate_slot_entries(self, slot_obj):
+        defaults = {
+            "x_abs": 0.0,
+            "y_abs": 0.0,
+            "aspirate_height_mm": 8.0,
+            "adapter_height_mm": 90.0 if getattr(slot_obj, "name", "") in ("Slot_1", "Slot_2") else 0.0,
+            "z_offset": 0.0,
+        }
+        for k, var in self.entries.items():
+            var.set(str(getattr(slot_obj, k, defaults.get(k, 0.0))))
 
     def drag_start(self, e):
         rx, ry = self.get_m_x(e.x), e.y / self.scale
@@ -10455,8 +10497,7 @@ class LIMSMasterApp:
             s = self.lims.deck_slots[name]
             if s.x_abs <= rx <= s.x_abs + s.width_mm and s.y_abs <= ry <= s.y_abs + s.height_mm:
                 self.selected_slot_name = name
-                for k in ['x_abs', 'y_abs', 'width_mm', 'height_mm', 'z_offset']:
-                    self.entries[k].set(str(getattr(s, k, 0.0)))
+                self._populate_slot_entries(s)
                 assigned = getattr(self.lims.deck_labware.get(name), 'source_file', '')
                 self.lw_var.set(assigned if assigned else '')
                 self.draw_deck()
@@ -10498,28 +10539,8 @@ class LIMSMasterApp:
         if isinstance(info.get("heights"), dict) and info["heights"]:
             self.calibrated_heights.update(info["heights"])
         if not has_loaded_protocol and isinstance(info.get("deck_workspace"), dict) and info["deck_workspace"]:
-            tmp_ws = info["deck_workspace"]
             try:
-                lw_dir = self.get_labware_dir()
-                self.lims.deck_slots.clear()
-                self.lims.deck_labware.clear()
-                self.placed_slots.clear()
-                self.unplaced_slots.clear()
-                for n, d in tmp_ws.items():
-                    if not isinstance(d, dict):
-                        continue
-                    slot = DeckSlot(n, d.get('x_abs', 0.0), d.get('y_abs', 0.0), d.get('width_mm', 127.8), d.get('height_mm', 85.5))
-                    slot.z_offset = d.get('z_offset', 0.0)
-                    self.lims.deck_slots[n] = slot
-                    (self.placed_slots if d.get('is_placed', False) else self.unplaced_slots).append(n)
-                    lab_file = d.get('labware_file')
-                    if lab_file:
-                        lp = os.path.join(lw_dir, lab_file)
-                        if os.path.exists(lp):
-                            self.lims.deck_labware[n] = Labware(lp)
-                            self.lims.deck_labware[n].source_file = lab_file
-                self.refresh_ui()
-                self.sync_deck_manager()
+                self._apply_workspace_dict(info["deck_workspace"])
             except Exception as e:
                 if hasattr(self, "logger"):
                     self.logger.warning(f"Could not restore machine deck workspace: {e}")
@@ -10576,8 +10597,7 @@ class LIMSMasterApp:
         if not s:
             return
         self.selected_slot_name = name
-        for k in ['x_abs', 'y_abs', 'width_mm', 'height_mm', 'z_offset']:
-            self.entries[k].set(str(getattr(s, k, 0.0)))
+        self._populate_slot_entries(s)
         assigned = getattr(self.lims.deck_labware.get(name), 'source_file', '')
         self.lw_var.set(assigned if assigned else '')
         self.draw_deck()
@@ -10615,20 +10635,74 @@ class LIMSMasterApp:
         self.placed_slots.clear()
         self.unplaced_slots = ["Slot_1", "Slot_2", "Slot_3", "Slot_4", "Slot_5", "Slot_6"]
         for n in self.unplaced_slots:
-            slot = DeckSlot(n, 20, 20, 110, 75)
-            slot.z_offset = 0.0
+            slot = DeckSlot(
+                n,
+                20,
+                20,
+                127.8,
+                26.0 if n in ("Slot_1", "Slot_2") else 85.5,
+                z_offset=0.0,
+                aspirate_height_mm=8.0,
+                adapter_height_mm=90.0 if n in ("Slot_1", "Slot_2") else 0.0,
+            )
             self.lims.deck_slots[n] = slot
         self.selected_slot_name = None
         self.refresh_ui()
         self.sync_deck_manager()
 
+    def _build_workspace_dict(self):
+        return {
+            n: {
+                "name": s.name,
+                "x_abs": s.x_abs,
+                "y_abs": s.y_abs,
+                "width_mm": s.width_mm,
+                "height_mm": s.height_mm,
+                "z_offset": getattr(s, "z_offset", 0.0),
+                "aspirate_height_mm": getattr(s, "aspirate_height_mm", 8.0),
+                "adapter_height_mm": getattr(s, "adapter_height_mm", 90.0 if n in ("Slot_1", "Slot_2") else 0.0),
+                "is_placed": n in self.placed_slots,
+                "labware_file": getattr(self.lims.deck_labware.get(n), "source_file", None),
+            }
+            for n, s in self.lims.deck_slots.items()
+        }
+
+    def _apply_workspace_dict(self, data: dict):
+        self.lims.deck_slots.clear()
+        self.lims.deck_labware.clear()
+        self.placed_slots.clear()
+        self.unplaced_slots.clear()
+        lw_dir = self.get_labware_dir()
+        for n, d in data.items():
+            if not isinstance(d, dict):
+                continue
+            default_h = 26.0 if n in ("Slot_1", "Slot_2") else 85.5
+            default_adapter = 90.0 if n in ("Slot_1", "Slot_2") else 0.0
+            slot = DeckSlot(
+                n,
+                d.get("x_abs", 0.0),
+                d.get("y_abs", 0.0),
+                d.get("width_mm", 127.8),
+                d.get("height_mm", default_h),
+                z_offset=d.get("z_offset", 0.0),
+                aspirate_height_mm=d.get("aspirate_height_mm", 8.0),
+                adapter_height_mm=d.get("adapter_height_mm", default_adapter),
+            )
+            self.lims.deck_slots[n] = slot
+            (self.placed_slots if d.get("is_placed", False) else self.unplaced_slots).append(n)
+            lab_file = d.get("labware_file")
+            if lab_file:
+                lw_path = os.path.join(lw_dir, lab_file)
+                if os.path.exists(lw_path):
+                    self.lims.deck_labware[n] = Labware(lw_path)
+                    self.lims.deck_labware[n].source_file = lab_file
+        self.refresh_ui()
+        self.sync_deck_manager()
+
     def _serialize_workspace(self, path):
-        data = {
-            n: {"name": s.name, "x_abs": s.x_abs, "y_abs": s.y_abs, "width_mm": s.width_mm, "height_mm": s.height_mm,
-                "z_offset": getattr(s, 'z_offset', 0.0), "is_placed": n in self.placed_slots,
-                "labware_file": getattr(self.lims.deck_labware.get(n), 'source_file', None)} for n, s in
-            self.lims.deck_slots.items()}
-        with open(path, 'w') as f: json.dump(data, f, indent=4)
+        data = self._build_workspace_dict()
+        with open(path, 'w') as f:
+            json.dump(data, f, indent=4)
 
     def _deserialize_workspace(self, path):
         if not os.path.exists(path): return
@@ -10648,25 +10722,7 @@ class LIMSMasterApp:
             )
             return
 
-        self.lims.deck_slots.clear()
-        self.lims.deck_labware.clear()
-        self.placed_slots.clear()
-        self.unplaced_slots.clear()
-        lw_dir = self.get_labware_dir()
-        for n, d in data.items():
-            if not isinstance(d, dict): continue
-            slot = DeckSlot(n, d.get('x_abs', 0.0), d.get('y_abs', 0.0), d.get('width_mm', 127.8), d.get('height_mm', 85.5))
-            slot.z_offset = d.get('z_offset', 0.0)
-            self.lims.deck_slots[n] = slot
-            (self.placed_slots if d.get('is_placed', False) else self.unplaced_slots).append(n)
-            lab_file = d.get('labware_file')
-            if lab_file:
-                lw_path = os.path.join(lw_dir, lab_file)
-                if os.path.exists(lw_path):
-                    self.lims.deck_labware[n] = Labware(lw_path)
-                    self.lims.deck_labware[n].source_file = lab_file
-        self.refresh_ui()
-        self.sync_deck_manager()
+        self._apply_workspace_dict(data)
 
     def save_all(self):
         cal_path = self.get_calibration_path()
@@ -10675,19 +10731,7 @@ class LIMSMasterApp:
             try:
                 m_id = getattr(self, "detected_machine_id", None) or getattr(self, "active_machine_id", None) or getattr(self, "active_profile_id", None)
                 m_cfg = self.profile_manager.load_machine_config(m_id)
-                m_cfg["deck_workspace"] = {
-                    n: {
-                        "name": s.name,
-                        "x_abs": s.x_abs,
-                        "y_abs": s.y_abs,
-                        "width_mm": s.width_mm,
-                        "height_mm": s.height_mm,
-                        "z_offset": getattr(s, "z_offset", 0.0),
-                        "is_placed": n in self.placed_slots,
-                        "labware_file": getattr(self.lims.deck_labware.get(n), "source_file", None),
-                    }
-                    for n, s in self.lims.deck_slots.items()
-                }
+                m_cfg["deck_workspace"] = self._build_workspace_dict()
                 m_cfg["calibrated_heights"] = dict(getattr(self, "calibrated_heights", {}) or {})
                 self.profile_manager.save_machine_config(m_cfg, machine_id=m_id, update_last_machine=True)
             except Exception as e:
@@ -10742,8 +10786,16 @@ class LIMSMasterApp:
         ]
         for name, x, y, w, h in grid_layout:
             if name not in self.lims.deck_slots:
-                slot = DeckSlot(name, x, y, w, h)
-                slot.z_offset = 0.0
+                slot = DeckSlot(
+                    name,
+                    x,
+                    y,
+                    w,
+                    h,
+                    z_offset=0.0,
+                    aspirate_height_mm=8.0,
+                    adapter_height_mm=90.0 if name in ("Slot_1", "Slot_2") else 0.0,
+                )
                 self.lims.deck_slots[name] = slot
             if name not in self.placed_slots:
                 self.placed_slots.append(name)
