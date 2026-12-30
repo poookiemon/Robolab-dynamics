@@ -85,13 +85,6 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-robolab_gui = [
-    "resources/machine_profiles/**/*.json",
-    "resources/labware/**/*.json",
-    "resources/protocols/**/*.json",
-    "resources/default_workspaces/**/*.json",
-    "resources/assets/**/*",
-]
 robolab_legacy = [
     "*.json",
     "config/**/*.json",

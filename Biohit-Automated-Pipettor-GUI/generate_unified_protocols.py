@@ -1377,7 +1377,7 @@ def save_all_unified_protocols():
     all_roots = [
         os.path.join(script_dir, "protocols"),
         os.path.join(repo_root, "protocols"),
-        os.path.join(repo_root, "src", "robolab_gui", "resources", "protocols"),
+        os.path.join(repo_root, "resources", "protocols"),
     ]
 
     for root in all_roots:

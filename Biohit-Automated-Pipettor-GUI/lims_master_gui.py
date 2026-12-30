@@ -3164,8 +3164,7 @@ class LIMSMasterApp:
         repo_root = os.path.dirname(script_dir)
         search_roots = [
             os.path.join(script_dir, "protocols"),
-            os.path.join(repo_root, "robolab_gui", "resources", "protocols"),
-            os.path.join(repo_root, "src", "robolab_gui", "resources", "protocols"),
+            os.path.join(repo_root, "resources", "protocols"),
             os.path.join(repo_root, "protocols"),
             os.path.join(os.getcwd(), "Biohit-Automated-Pipettor-GUI", "protocols"),
             os.path.join(os.getcwd(), "protocols"),
@@ -10706,7 +10705,7 @@ class LIMSMasterApp:
         proto_dir = ""
         for candidate in (
             os.path.join(script_dir, "protocols"),
-            os.path.join(parent_dir, "robolab_gui", "resources", "protocols"),
+            os.path.join(parent_dir, "resources", "protocols"),
             os.path.join(parent_dir, "protocols"),
         ):
             if os.path.isdir(candidate):

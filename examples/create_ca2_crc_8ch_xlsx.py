@@ -801,7 +801,7 @@ def save_protocol(protocol: Dict[str, Any], output_name: str) -> List[str]:
     out_roots = [
         os.path.join(root, "protocols"),
         os.path.join(root, "Biohit-Automated-Pipettor-GUI", "protocols"),
-        os.path.join(root, "src", "robolab_gui", "resources", "protocols"),
+        os.path.join(root, "resources", "protocols"),
     ]
     written: List[str] = []
     for out_root in out_roots:

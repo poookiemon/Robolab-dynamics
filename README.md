@@ -90,9 +90,9 @@ Robolab-dynamics/
 │       ├── reporting/          # Session logs, audit trails, HTML dashboards, CSV export
 │       ├── integrations/       # FOC48 reader pipeline, ContractionDB client
 │       ├── analysis/           # Signal processing, dose response curves, quality control
-│       ├── ui/                 # Tkinter and PyQt6 user interfaces
-│       └── resources/          # Bundled machine profiles, labware, and protocol templates
+│       └── ui/                 # Tkinter and PyQt6 user interfaces
 │
+├── resources/                  # Machine profiles, labware, workspaces, assets & protocol templates
 ├── tests/                      # Unit, integration, and regression test suites
 ├── docs/                       # Architecture, hardware setup, and calibration guides
 ├── tools/                      # Maintenance and calibration export tools

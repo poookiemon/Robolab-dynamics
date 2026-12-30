@@ -26,29 +26,71 @@ class PathService:
         return Path(files(cls.PACKAGE_NAME))
 
     @classmethod
+    def get_repo_root(cls) -> Optional[Path]:
+        """Return the repository root when running from a source checkout, else None."""
+        candidate = Path(__file__).resolve().parents[3]
+        if (candidate / "resources").is_dir() or (candidate / "pyproject.toml").is_file():
+            return candidate
+        return None
+
+    @classmethod
+    def _legacy_package_root(cls) -> Optional[Path]:
+        """Return installed robolab_legacy directory next to robolab_gui without importing it."""
+        candidate = cls.get_package_root().parent / "robolab_legacy"
+        if candidate.is_dir():
+            return candidate
+        return None
+
+    @classmethod
+    def _resolve_resource_subdir(cls, resource_subpath: str, legacy_subpath: str = "", repo_subpath: str = "") -> Path:
+        repo_root = cls.get_repo_root()
+        if repo_root is not None:
+            res_candidate = repo_root / "resources" / resource_subpath
+            if res_candidate.exists():
+                return res_candidate
+            if repo_subpath:
+                repo_candidate = repo_root / repo_subpath
+                if repo_candidate.exists():
+                    return repo_candidate
+        legacy_root = cls._legacy_package_root()
+        if legacy_root is not None:
+            legacy_candidate = legacy_root / legacy_subpath if legacy_subpath else legacy_root
+            if legacy_candidate.exists():
+                return legacy_candidate
+        if repo_root is not None:
+            return repo_root / "resources" / resource_subpath
+        return cls.get_package_root() / "resources" / resource_subpath
+
+    @classmethod
     def get_bundled_resources_dir(cls) -> Path:
-        """Return the path to bundled read-only resources."""
+        """Return the path to top-level read-only resources outside src/."""
+        repo_root = cls.get_repo_root()
+        if repo_root is not None and (repo_root / "resources").exists():
+            return repo_root / "resources"
+        legacy_root = cls._legacy_package_root()
+        if legacy_root is not None:
+            return legacy_root
         return cls.get_package_root() / "resources"
 
     @classmethod
     def get_bundled_machine_profiles_dir(cls) -> Path:
-        return cls.get_bundled_resources_dir() / "machine_profiles"
+        return cls._resolve_resource_subdir("machine_profiles", "config/machine_profiles", "config/machine_profiles")
 
     @classmethod
     def get_bundled_protocols_dir(cls) -> Path:
-        return cls.get_bundled_resources_dir() / "protocols"
+        return cls._resolve_resource_subdir("protocols", "protocols", "protocols")
 
     @classmethod
     def get_bundled_labware_dir(cls) -> Path:
-        return cls.get_bundled_resources_dir() / "labware"
+        return cls._resolve_resource_subdir("labware", "labware", "Biohit-Automated-Pipettor-GUI/labware")
 
     @classmethod
     def get_bundled_workspaces_dir(cls) -> Path:
-        return cls.get_bundled_resources_dir() / "default_workspaces"
+        return cls._resolve_resource_subdir("default_workspaces", "", "Biohit-Automated-Pipettor-GUI")
 
     @classmethod
     def get_bundled_assets_dir(cls) -> Path:
-        return cls.get_bundled_resources_dir() / "assets"
+        return cls._resolve_resource_subdir("assets", "assets", "assets")
 
     @classmethod
     def get_user_data_dir(cls) -> Path:
