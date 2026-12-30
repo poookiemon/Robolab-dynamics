@@ -180,47 +180,71 @@ def test_gui_loading():
         assert "Tips Needed" in summary_text and "KEEP EMPTY" in summary_text, f"Summary widget text malformed: {summary_text}"
         print(f"PASS: Tab 4 Live Deck & Tip Summary: {summary_text.replace(chr(10), ' | ')}")
 
-        # 7. Test 2-Step Dynamic Protocol Dropdown & Homing Tools
-        print("\n--- 4. Testing 2-Step Dynamic Protocol Dropdown & Homing Tools ---")
-        assert hasattr(app, "proto_pipettor_cb"), "proto_pipettor_cb missing"
+        # 7. Test Single-Source Hardware Selection in '1. Jog & Hardware' & Strict Protocol Runner Filtering
+        print("\n--- 4. Testing Hardware-Tab-Only Selection & Dynamic Protocol Dropdown Filtering ---")
+        assert hasattr(app, "head_cb"), "head_cb missing in '1. Jog & Hardware' tab"
+        assert not hasattr(app, "proto_pipettor_cb"), "Duplicate hardware selector 'proto_pipettor_cb' must NOT exist in Tab 4"
+        assert str(app.btn_profile_select.master.master.master) == str(app.tab_jog), "Station Switch button must live inside Tab 1 (Jog & Hardware)"
+        assert hasattr(app, "lbl_proto_hardware"), "Read-only Active Hardware indicator missing on Tab 4"
         assert hasattr(app, "proto_workflow_cb"), "proto_workflow_cb missing"
         assert hasattr(app, "btn_load_proto"), "btn_load_proto missing"
 
-        # 7a. Test 1-10 µL Single-Channel
-        app.proto_pipettor_var.set("1-10 µL Single-Channel [Drug Addition to EHM]")
-        app._on_proto_pipettor_selected()
-        assert app.lims.pipettor.multichannel is False
+        # 7a. Test Machine 2 (8-Channel Multi 1-10 uL) selected in '1. Jog & Hardware'
+        app.head_mode_var.set("8-Channel Multi (1-10 µL)")
+        app._on_head_mode_combo()
+        assert app.active_profile_id == "machine_2_1_10ul"
+        assert app.lims.pipettor.multichannel is True
         assert app.lims.pipettor.tip_volume == 10.0
+        assert app.proto_pipettor_var.get() == "8-Channel Multi (1-10 µL)"
+        assert "Machine 2: 1-10 µL" in app.lbl_station_badge.cget("text")
         if hasattr(app, 'lbl_head_badge'):
-            assert "1-10 µL SINGLE" in app.lbl_head_badge.cget("text")
+            assert "8×10 µL MULTI" in app.lbl_head_badge.cget("text")
         p10_choices = list(app.proto_workflow_cb["values"])
+        assert len(p10_choices) == 12
         assert any("7.5 µL" in c for c in p10_choices)
-        assert any("5.0 µL" in c for c in p10_choices)
-        print(f"PASS: 1-10 uL Single Pipettor selected -> {len(p10_choices)} protocols populated: {p10_choices}")
+        assert not any("Media Change" in c or "DMSO-Drug" in c or "Ca2+ Curve" in c for c in p10_choices), (
+            f"Tab 4 leaked non-M2 protocols: {p10_choices}"
+        )
+        print(f"PASS: Machine 2 selected in Hardware tab -> {len(p10_choices)} M2-only protocols populated: {p10_choices}")
 
-        # 7b. Test 300 uL Single-Channel
-        app.proto_pipettor_var.set("300 µL Single-Channel [Prepping DMSO-Drug]")
-        app._on_proto_pipettor_selected()
+        # 7b. Test Machine 3 (300 uL Single-Channel) selected in '1. Jog & Hardware'
+        app.head_mode_var.set("300 µL Single-Channel")
+        app._on_head_mode_combo()
+        assert app.active_profile_id == "machine_3_300ul"
         assert app.lims.pipettor.multichannel is False
         assert app.lims.pipettor.tip_volume == 300.0
+        assert app.proto_pipettor_var.get() == "300 µL Single-Channel"
+        assert "Machine 3: 300 µL" in app.lbl_station_badge.cget("text")
         if hasattr(app, 'lbl_head_badge'):
             assert "1×300 µL SINGLE" in app.lbl_head_badge.cget("text")
         p300_choices = list(app.proto_workflow_cb["values"])
-        assert any("DMSO-Drug" in c or "96-Well" in c for c in p300_choices)
-        print(f"PASS: 300 uL Single Pipettor selected -> {len(p300_choices)} protocols populated: {p300_choices}")
+        assert len(p300_choices) == 5
+        assert any("DMSO-Drug" in c for c in p300_choices)
+        assert not any("Ca2+ Curve" in c or "1.25 µL" in c for c in p300_choices), (
+            f"Tab 4 leaked non-M3 protocols: {p300_choices}"
+        )
+        print(f"PASS: Machine 3 selected in Hardware tab -> {len(p300_choices)} M3-only protocols populated: {p300_choices}")
 
-        # 7c. Test 8-Channel Multi (8x1000 uL)
-        app.proto_pipettor_var.set("8-Channel Multi (8×1000 µL) [Media Change]")
-        app._on_proto_pipettor_selected()
+        # 7c. Test Machine 1 (8-Channel Multi 8x1000 uL) selected in '1. Jog & Hardware'
+        app.head_mode_var.set("8-Channel Multi (8×1000 µL)")
+        app._on_head_mode_combo()
+        assert app.active_profile_id == "machine_1_8x1000"
         assert app.lims.pipettor.multichannel is True
         assert app.lims.pipettor.tip_volume == 1000.0
+        assert app.proto_pipettor_var.get() == "8-Channel Multi (8×1000 µL)"
+        assert "Machine 1: 8x1000 µL" in app.lbl_station_badge.cget("text")
         if hasattr(app, 'lbl_head_badge'):
             assert "8×1000 µL MULTI" in app.lbl_head_badge.cget("text")
         p1000_choices = list(app.proto_workflow_cb["values"])
+        assert len(p1000_choices) == 5
+        assert any("Ca2+ Curve" in c for c in p1000_choices)
         assert any("Media Change" in c for c in p1000_choices)
         assert any("Fresh Media Only" in c for c in p1000_choices)
         assert any("Test Slot 5" in c for c in p1000_choices)
-        print(f"PASS: 8x1000 uL Multi Pipettor selected -> {len(p1000_choices)} protocols populated: {p1000_choices}")
+        assert not any("DMSO-Drug" in c or "Triplicate Assay" in c for c in p1000_choices), (
+            f"Tab 4 leaked non-M1 protocols: {p1000_choices}"
+        )
+        print(f"PASS: Machine 1 selected in Hardware tab -> {len(p1000_choices)} M1-only protocols populated: {p1000_choices}")
 
         # 7e. Test Quick Homing & Safe Z Tools
         app.current_pos = {"X": 45.0, "Y": 60.0, "Z": 25.0}

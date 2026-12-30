@@ -296,8 +296,6 @@ class LIMSMasterApp:
         # 1. FILE MENU (Generic Workspace & Protocol Files)
         # -------------------------------------------------------------
         filemenu = tk.Menu(menubar, tearoff=0)
-        filemenu.add_command(label="🏢 Machine Station Profile...", command=self.action_select_machine_profile)
-        filemenu.add_separator()
         filemenu.add_command(label="New Deck Layout", command=self.action_new_deck)
         filemenu.add_command(label="Load Workspace...", command=self.action_load_deck)
         filemenu.add_command(label="Save Workspace As...", command=self.action_save_deck_as)
@@ -369,10 +367,6 @@ class LIMSMasterApp:
         hwmenu = tk.Menu(menubar, tearoff=0)
         hwmenu.add_command(label="🔌 Initialize Pipettor Head", command=self.action_initialize_pipettor)
         hwmenu.add_separator()
-        hwmenu.add_command(label="Switch to 8×1000 µL Multi-Channel [Media Change]", command=lambda: self.switch_pipettor_head("8-Channel Multi (8×1000 µL)"))
-        hwmenu.add_command(label="Switch to 1×300 µL Single-Channel [Prepping DMSO-Drug]", command=lambda: self.switch_pipettor_head("300 µL Single-Channel"))
-        hwmenu.add_command(label="Switch to 8-Channel Multi (1-10 µL) [Drug Addition to EHM]", command=lambda: self.switch_pipettor_head("8-Channel Multi (1-10 µL)"))
-        hwmenu.add_separator()
         hwmenu.add_command(label="Reset / Home Pipette Head", command=self.quick_home_head)
         hwmenu.add_command(label="Retract & Home Z-Axis Only (0 mm, Preserve Tip)", command=self.quick_safe_z)
         hwmenu.add_separator()
@@ -385,7 +379,6 @@ class LIMSMasterApp:
         # 4. SETTINGS & STATIONS MENU
         # -------------------------------------------------------------
         settingsmenu = tk.Menu(menubar, tearoff=0)
-        settingsmenu.add_command(label="⚙️ Change Machine Profile...", command=self.action_select_machine_profile)
         settingsmenu.add_command(label="🔌 Initialize Pipettor Head...", command=self.action_initialize_pipettor)
         settingsmenu.add_separator()
         settingsmenu.add_command(label="📐 Slot Z-Verification Tool...", command=self.action_open_slot_z_verification)
@@ -1663,106 +1656,99 @@ class LIMSMasterApp:
         else:
             self.root.after(0, lambda v=bval: self.has_tip_var.set(v))
 
-    def switch_pipettor_head(self, multichannel=None, quiet: bool = False, tip_volume: float = None, head_name: str = None):
+    def _head_metadata(self, head_name: str = None, multichannel=None, tip_volume: float = None):
+        """Resolve canonical (is_multi, target_vol, label, badge_txt, badge_bg, matching_pid)."""
+        if head_name is not None:
+            hn = str(head_name).lower()
+            if "1000" in hn or "8×1000" in hn or "machine_1" in hn:
+                return True, 1000.0, "8-Channel Multi (8×1000 µL)", "HEAD: 8×1000 µL MULTI", "#6f42c1", "machine_1_8x1000"
+            elif "1-10" in hn or "8×10" in hn or "10 µl" in hn or "10ul" in hn or "machine_2" in hn or ("10" in hn and "1000" not in hn):
+                is_single = "single" in hn
+                is_multi = not is_single
+                label = "1-10 µL Single-Channel" if is_single else "8-Channel Multi (1-10 µL)"
+                badge_txt = "HEAD: 1-10 µL SINGLE" if is_single else "HEAD: 8×10 µL MULTI"
+                return is_multi, 10.0, label, badge_txt, "#20c997", ("machine_2_1_10ul" if is_multi else None)
+            elif "300" in hn or "machine_3" in hn:
+                return False, 300.0, "300 µL Single-Channel", "HEAD: 1×300 µL SINGLE", "#fd7e14", "machine_3_300ul"
+            elif "20" in hn and "200" not in hn:
+                return False, 20.0, "20 µL Single-Channel", "HEAD: 1×20 µL SINGLE", "#0d6efd", None
+            elif "8-ch" in hn or "manifold" in hn or "multi" in hn:
+                return True, 1000.0, "8-Channel Multi (8×1000 µL)", "HEAD: 8×1000 µL MULTI", "#6f42c1", "machine_1_8x1000"
+            return False, 250.0, "1×250 µL (Single-Channel)", "HEAD: 1×250 µL SINGLE", "#0d6efd", None
+
+        is_multi = bool(multichannel)
+        if tip_volume is not None:
+            tv = float(tip_volume)
+            if is_multi and tv <= 50.0:
+                return True, tv, "8-Channel Multi (1-10 µL)", "HEAD: 8×10 µL MULTI", "#20c997", "machine_2_1_10ul"
+            elif not is_multi and tv == 300.0:
+                return False, tv, "300 µL Single-Channel", "HEAD: 1×300 µL SINGLE", "#fd7e14", "machine_3_300ul"
+            elif not is_multi and tv <= 50.0:
+                return False, tv, "20 µL Single-Channel", "HEAD: 1×20 µL SINGLE", "#0d6efd", None
+            elif is_multi:
+                return True, tv, "8-Channel Multi (8×1000 µL)", "HEAD: 8×1000 µL MULTI", "#6f42c1", "machine_1_8x1000"
+            return False, tv, "1×250 µL (Single-Channel)", "HEAD: 1×250 µL SINGLE", "#0d6efd", None
+
+        if is_multi:
+            return True, 1000.0, "8-Channel Multi (8×1000 µL)", "HEAD: 8×1000 µL MULTI", "#6f42c1", "machine_1_8x1000"
+        return False, 250.0, "1×250 µL (Single-Channel)", "HEAD: 1×250 µL SINGLE", "#0d6efd", None
+
+    def _sync_hardware_state_to_ui(self, label: str, badge_txt: str, badge_bg: str, is_multi: bool, target_vol: float):
+        """Propagate hardware head/station selection consistently across all tabs and badges."""
+        self.head_mode_var.set(label)
+        if hasattr(self, 'proto_pipettor_var'):
+            self.proto_pipettor_var.set(label)
+
+        if is_multi:
+            if hasattr(self, 'lld_tracking_var'):
+                self.lld_tracking_var.set(False)
+            if hasattr(self, 'dynamic_z_var'):
+                self.dynamic_z_var.set(False)
+            if hasattr(self, 'tip_length_var'):
+                if target_vol <= 50.0:
+                    self.tip_length_var.set(getattr(self, 'CAL_TIP_LENGTH_MM', 50.0))
+                else:
+                    self.tip_length_var.set(getattr(self, 'TIP_1000_LENGTH_MM', 60.0))
+        else:
+            if hasattr(self, 'lld_tracking_var'):
+                self.lld_tracking_var.set(True)
+            if hasattr(self, 'dynamic_z_var'):
+                self.dynamic_z_var.set(True)
+            if hasattr(self, 'tip_length_var'):
+                self.tip_length_var.set(getattr(self, 'CAL_TIP_LENGTH_MM', 50.0))
+
+        if hasattr(self, 'lbl_head_badge'):
+            self.lbl_head_badge.config(text=badge_txt, bg=badge_bg)
+        if hasattr(self, 'update_window_title'):
+            self.update_window_title()
+        if hasattr(self, '_update_protocol_dropdown'):
+            self._update_protocol_dropdown()
+
+    def switch_pipettor_head(self, multichannel=None, quiet: bool = False, tip_volume: float = None, head_name: str = None, save_to_disk: bool = False):
         if getattr(self, 'is_running', False):
             messagebox.showwarning("Protocol Active", "Cannot switch pipettor head mode while a protocol is running.")
             return
 
-        # Determine head type from string or arguments
         if head_name is None and isinstance(multichannel, str):
             head_name = multichannel
             multichannel = None
 
-        if head_name is not None:
-            hn = head_name.lower()
-            if "1000" in hn or "8×1000" in hn:
-                is_multi = True
-                target_vol = 1000.0
-                label = "8-Channel Multi (8×1000 µL)"
-                badge_txt = "HEAD: 8×1000 µL MULTI"
-                badge_bg = "#6f42c1"
-            elif "1-10" in hn or "8×10" in hn or "10 µl" in hn or "10ul" in hn or ("10" in hn and "1000" not in hn):
-                is_single = "single" in hn
-                is_multi = not is_single
-                target_vol = 10.0
-                label = "1-10 µL Single-Channel" if is_single else "8-Channel Multi (1-10 µL)"
-                badge_txt = "HEAD: 1-10 µL SINGLE" if is_single else "HEAD: 8×10 µL MULTI"
-                badge_bg = "#20c997"
-            elif "300" in hn:
-                is_multi = False
-                target_vol = 300.0
-                label = "300 µL Single-Channel"
-                badge_txt = "HEAD: 1×300 µL SINGLE"
-                badge_bg = "#fd7e14"
-            elif "20" in hn and "200" not in hn:
-                is_multi = False
-                target_vol = 20.0
-                label = "20 µL Single-Channel"
-                badge_txt = "HEAD: 1×20 µL SINGLE"
-                badge_bg = "#0d6efd"
-            elif "8-ch" in hn or "manifold" in hn or "multi" in hn:
-                is_multi = True
-                target_vol = 1000.0
-                label = "8-Channel Multi (8×1000 µL)"
-                badge_txt = "HEAD: 8×1000 µL MULTI"
-                badge_bg = "#6f42c1"
-            else:
-                is_multi = False
-                target_vol = 250.0
-                label = "1×250 µL (Single-Channel)"
-                badge_txt = "HEAD: 1×250 µL SINGLE"
-                badge_bg = "#0d6efd"
-        else:
-            is_multi = bool(multichannel)
-            if tip_volume is not None:
-                target_vol = float(tip_volume)
-                if is_multi and target_vol <= 50.0:
-                    label = "8-Channel Multi (1-10 µL)"
-                    badge_txt = "HEAD: 8×10 µL MULTI"
-                    badge_bg = "#20c997"
-                elif not is_multi and target_vol == 300.0:
-                    label = "300 µL Single-Channel"
-                    badge_txt = "HEAD: 1×300 µL SINGLE"
-                    badge_bg = "#fd7e14"
-                elif not is_multi and target_vol <= 50.0:
-                    label = "20 µL Single-Channel"
-                    badge_txt = "HEAD: 1×20 µL SINGLE"
-                    badge_bg = "#0d6efd"
-                elif is_multi:
-                    label = "8-Channel Multi (8×1000 µL)"
-                    badge_txt = "HEAD: 8×1000 µL MULTI"
-                    badge_bg = "#6f42c1"
-                else:
-                    label = "1×250 µL (Single-Channel)"
-                    badge_txt = "HEAD: 1×250 µL SINGLE"
-                    badge_bg = "#0d6efd"
-            else:
-                target_vol = 1000.0 if is_multi else 250.0
-                label = "8-Channel Multi (8×1000 µL)" if is_multi else "1×250 µL (Single-Channel)"
-                badge_txt = "HEAD: 8×1000 µL MULTI" if is_multi else "HEAD: 1×250 µL SINGLE"
-                badge_bg = "#6f42c1" if is_multi else "#0d6efd"
-
-        self.head_mode_var.set(label)
-        if hasattr(self, 'proto_pipettor_var') and self.proto_pipettor_var.get() != label:
-            self.proto_pipettor_var.set(label)
+        is_multi, target_vol, label, badge_txt, badge_bg, matching_pid = self._head_metadata(
+            head_name=head_name, multichannel=multichannel, tip_volume=tip_volume
+        )
 
         ok, msg = self.lims.pipettor.reconfigure(tip_volume=target_vol, multichannel=is_multi)
         # Keep BiohitInterface bound to the same pipettor object
         self.lims.hw.pipettor = self.lims.pipettor
 
         # Sync active machine profile calibrations for switched head mode
-        matching_pid = None
-        if is_multi and target_vol >= 500.0:
-            matching_pid = "machine_1_8x1000"
-        elif is_multi and target_vol <= 50.0:
-            matching_pid = "machine_2_1_10ul"
-        elif not is_multi and target_vol == 300.0:
-            matching_pid = "machine_3_300ul"
-
         if matching_pid and hasattr(self, 'profile_manager') and self.profile_manager:
+            if save_to_disk:
+                self.profile_manager.set_active_profile_id(matching_pid)
             if matching_pid != getattr(self, 'active_profile_id', None):
                 self.active_profile_id = matching_pid
                 self.calibrated_heights = self.profile_manager.load_profile(matching_pid)
+                self.calibrated_heights.setdefault("slot_xy_offsets", {})
                 if "300" in matching_pid:
                     if float(self.calibrated_heights.get("plate96_aspirate_z", 98.72)) in (78.4, 78.40, 97.52):
                         self.calibrated_heights["plate96_aspirate_z"] = 98.72
@@ -1775,32 +1761,8 @@ class LIMSMasterApp:
                     self.calibrated_heights.setdefault("plate96_dmso_dispense_z", 98.72)
                 if hasattr(self, 'apply_default_deck_for_profile'):
                     self.apply_default_deck_for_profile(matching_pid)
-                if hasattr(self, 'update_window_title'):
-                    self.update_window_title()
 
-        if is_multi:
-            # 8-channel manifold has no tip oscillation/capacitance sensor; disable LLD surface probing automatically
-            if hasattr(self, 'lld_tracking_var'):
-                self.lld_tracking_var.set(False)
-            if hasattr(self, 'dynamic_z_var'):
-                self.dynamic_z_var.set(False)
-            if hasattr(self, 'tip_length_var'):
-                # 10 uL multi and 300 uL single share the same tip height stack (~50 mm)
-                if target_vol <= 50.0:
-                    self.tip_length_var.set(getattr(self, 'CAL_TIP_LENGTH_MM', 50.0))
-                else:
-                    self.tip_length_var.set(getattr(self, 'TIP_1000_LENGTH_MM', 60.0))
-        else:
-            # Single-channel head supports tip oscillation/LLD and dynamic Z tracking; restore defaults
-            if hasattr(self, 'lld_tracking_var'):
-                self.lld_tracking_var.set(True)
-            if hasattr(self, 'dynamic_z_var'):
-                self.dynamic_z_var.set(True)
-            if hasattr(self, 'tip_length_var'):
-                self.tip_length_var.set(getattr(self, 'CAL_TIP_LENGTH_MM', 50.0))
-
-        if hasattr(self, 'lbl_head_badge'):
-            self.lbl_head_badge.config(text=badge_txt, bg=badge_bg)
+        self._sync_hardware_state_to_ui(label, badge_txt, badge_bg, is_multi, target_vol)
 
         if hasattr(self, 'logger'):
             sensor_note = (
@@ -1814,40 +1776,73 @@ class LIMSMasterApp:
 
     def _on_head_mode_combo(self, event=None):
         sel = self.head_mode_var.get()
-        self.switch_pipettor_head(sel, quiet=True)
-        if hasattr(self, '_update_protocol_dropdown'):
-            self._update_protocol_dropdown()
+        self.switch_pipettor_head(
+            sel,
+            quiet=True,
+            save_to_disk=not getattr(self, "headless_test_mode", False),
+        )
+        if hasattr(self, 'draw_deck'):
+            self.draw_deck()
 
     def build_jog_tab(self):
-        f_conn = ttk.LabelFrame(self.tab_jog, text="Hardware Handshake & Pipettor Head", padding=15)
+        f_conn = ttk.LabelFrame(self.tab_jog, text="Hardware Handshake, Station & Pipettor Selection", padding=12)
         f_conn.pack(fill=tk.X, padx=20, pady=10)
+
+        conn_row1 = ttk.Frame(f_conn)
+        conn_row1.pack(fill=tk.X, pady=(0, 6))
         self.port_var = tk.StringVar(value="Select Hardware Port...")
-        self.port_drop = ttk.Combobox(f_conn, textvariable=self.port_var, state="readonly", width=38)
+        self.port_drop = ttk.Combobox(conn_row1, textvariable=self.port_var, state="readonly", width=36)
         self.port_drop.pack(side=tk.LEFT, padx=5)
         self.port_drop.bind("<<ComboboxSelected>>", self._on_port_selected)
-        ttk.Button(f_conn, text="Scan Ports", command=self.hw_scan).pack(side=tk.LEFT, padx=5)
-        self.btn_hw_init = ttk.Button(f_conn, text="Connect & Initialize", command=self.hw_init)
+        ttk.Button(conn_row1, text="Scan Ports", command=self.hw_scan).pack(side=tk.LEFT, padx=5)
+        self.btn_hw_init = ttk.Button(conn_row1, text="Connect & Initialize", command=self.hw_init)
         self.btn_hw_init.pack(side=tk.LEFT, padx=10)
-        self.hw_stat_can = tk.Canvas(f_conn, width=20, height=20, highlightthickness=0)
+        self.hw_stat_can = tk.Canvas(conn_row1, width=20, height=20, highlightthickness=0)
         self.hw_stat_can.pack(side=tk.LEFT, padx=5)
         self.hw_led = self.hw_stat_can.create_oval(2, 2, 18, 18, fill="gray")
-        self.lbl_hw_stat = ttk.Label(f_conn, text="OFFLINE", font=("Arial", 9, "bold"))
+        self.lbl_hw_stat = ttk.Label(conn_row1, text="OFFLINE", font=("Arial", 9, "bold"))
         self.lbl_hw_stat.pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Label(f_conn, text="Pipettor Head:", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=(8, 4))
-        head_cb = ttk.Combobox(
-            f_conn,
+        conn_row2 = ttk.Frame(f_conn)
+        conn_row2.pack(fill=tk.X)
+        ttk.Label(conn_row2, text="Active Pipettor / Hardware:", font=("Arial", 9, "bold")).pack(side=tk.LEFT, padx=(5, 6))
+        self.head_cb = ttk.Combobox(
+            conn_row2,
             textvariable=self.head_mode_var,
             values=[
-                "8-Channel Multi (8×1000 µL) [Media Change]",
-                "300 µL Single-Channel [Prepping DMSO-Drug]",
-                "8-Channel Multi (1-10 µL) [Drug Addition to EHM]",
+                "8-Channel Multi (8×1000 µL)",
+                "300 µL Single-Channel",
+                "8-Channel Multi (1-10 µL)",
             ],
             state="readonly",
-            width=26,
+            width=30,
         )
-        head_cb.pack(side=tk.LEFT, padx=4)
-        head_cb.bind("<<ComboboxSelected>>", self._on_head_mode_combo)
+        self.head_cb.pack(side=tk.LEFT, padx=4)
+        self.head_cb.bind("<<ComboboxSelected>>", self._on_head_mode_combo)
+
+        station_name = self.profile_manager.get_display_name(self.active_profile_id) if getattr(self, "profile_manager", None) else self.active_profile_id
+        self.lbl_hw_station_badge = tk.Label(
+            conn_row2,
+            text=f"🏢 {station_name}",
+            bg="#1f2937",
+            fg="#60a5fa",
+            font=("Arial", 8, "bold"),
+            padx=6,
+            pady=2,
+            relief="groove",
+        )
+        self.lbl_hw_station_badge.pack(side=tk.LEFT, padx=(10, 4))
+        self.btn_profile_select = tk.Button(
+            conn_row2,
+            text="⚙️ Station Profile...",
+            bg="#374151",
+            fg="white",
+            font=("Arial", 8, "bold"),
+            command=self.action_select_machine_profile,
+            padx=6,
+            pady=2,
+        )
+        self.btn_profile_select.pack(side=tk.LEFT, padx=4)
 
         f_speed = ttk.LabelFrame(self.tab_jog, text="Global Kinematic Speed (%)", padding=15)
         f_speed.pack(fill=tk.X, padx=20, pady=5)
@@ -2574,7 +2569,7 @@ class LIMSMasterApp:
         pane_list = ttk.Frame(self.tab_workflow)
         pane_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 6), pady=2)
 
-        # 0. Active Physical Station & Cleanroom Bar
+        # 0. Active Physical Station (read-only indicator; change in '1. Jog & Hardware') & Cleanroom Bar
         station_bar = ttk.Frame(pane_ctrl)
         station_bar.pack(fill=tk.X, pady=(2, 2))
         station_name = self.profile_manager.get_display_name(self.active_profile_id) if getattr(self, "profile_manager", None) else self.active_profile_id
@@ -2589,17 +2584,6 @@ class LIMSMasterApp:
             relief="groove",
         )
         self.lbl_station_badge.pack(side=tk.LEFT)
-        self.btn_profile_select = tk.Button(
-            station_bar,
-            text="⚙️ Switch",
-            bg="#374151",
-            fg="white",
-            font=("Arial", 8, "bold"),
-            command=self.action_select_machine_profile,
-            padx=4,
-            pady=1,
-        )
-        self.btn_profile_select.pack(side=tk.LEFT, padx=(2, 4))
 
         self.btn_theme_toggle = tk.Button(
             station_bar,
@@ -2613,28 +2597,28 @@ class LIMSMasterApp:
         )
         self.btn_theme_toggle.pack(side=tk.RIGHT)
 
-        # Clean 2-Step Protocol & Pipettor Selector Frame (Placed at TOP for square monitors)
+        # Clean Protocol Runner Selector (strictly mirrors hardware selected in '1. Jog & Hardware')
         proto_frame = ttk.LabelFrame(pane_ctrl, text="⚡ Protocols & Workflows", padding=6)
         proto_frame.pack(fill=tk.X, pady=(2, 6))
 
-        # 1. Pipettor Selection
-        ttk.Label(proto_frame, text="1. Select Pipettor:", font=("Arial", 9, "bold")).pack(anchor="w", pady=(0, 2))
+        # Active Hardware Read-Only Indicator
         self.proto_pipettor_var = tk.StringVar(value=self.head_mode_var.get())
-        self.proto_pipettor_cb = ttk.Combobox(
+        ttk.Label(proto_frame, text="Active Hardware (set in '1. Jog & Hardware'):", font=("Arial", 8, "bold"), foreground="#495057").pack(anchor="w", pady=(0, 2))
+        self.lbl_proto_hardware = tk.Label(
             proto_frame,
-            textvariable=self.proto_pipettor_var,
-            values=[
-                "8-Channel Multi (8×1000 µL) [Media Change]",
-                "300 µL Single-Channel [Prepping DMSO-Drug]",
-                "8-Channel Multi (1-10 µL) [Drug Addition to EHM]",
-            ],
-            state="readonly",
+            textvariable=self.head_mode_var,
+            bg="#e9ecef",
+            fg="#212529",
+            font=("Arial", 9, "bold"),
+            anchor="w",
+            padx=6,
+            pady=3,
+            relief="groove",
         )
-        self.proto_pipettor_cb.pack(fill=tk.X, pady=(0, 4))
-        self.proto_pipettor_cb.bind("<<ComboboxSelected>>", self._on_proto_pipettor_selected)
+        self.lbl_proto_hardware.pack(fill=tk.X, pady=(0, 5))
 
-        # 2. Protocol Selection
-        ttk.Label(proto_frame, text="2. Available Protocols:", font=("Arial", 9, "bold")).pack(anchor="w", pady=(0, 2))
+        # Protocol Selection (strictly filtered to the active hardware above)
+        ttk.Label(proto_frame, text="Available Protocols (for active hardware):", font=("Arial", 9, "bold")).pack(anchor="w", pady=(0, 2))
         self.proto_workflow_var = tk.StringVar()
         self.proto_workflow_cb = ttk.Combobox(
             proto_frame,
@@ -3455,18 +3439,18 @@ class LIMSMasterApp:
     # -------------------------------------------------------------------------
     # DYNAMIC PROTOCOL DROPDOWN & QUICK HOMING HELPERS
     # -------------------------------------------------------------------------
-    def _get_protocols_for_pipettor(self, pipettor_name: str) -> dict:
-        """Returns ordered dict mapping protocol display labels to loading functions for the active user workflows."""
-        p_name = str(pipettor_name).lower()
-        if "1000" in p_name or "8×1000" in p_name:
+    def _get_protocols_for_pipettor(self, pipettor_name: str = None) -> dict:
+        """Returns ordered dict mapping protocol display labels to loading functions strictly for the active hardware."""
+        p_name = str(pipettor_name if pipettor_name is not None else self.head_mode_var.get()).lower()
+        if "1000" in p_name or "8×1000" in p_name or "machine_1" in p_name:
             return {
-                "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
-                "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
                 "Ca2+ Curve (8 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(8.0),
                 "Ca2+ Curve (7 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(7.0),
+                "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
+                "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
                 "Test Slot 5 Media Removal (Col 3 Tips ➔ Return Col 1)": self.action_load_slot5_media_removal_test,
             }
-        elif "1-10" in p_name or "8×10" in p_name or "10 µl" in p_name or ("10" in p_name and "1000" not in p_name):
+        elif "1-10" in p_name or "8×10" in p_name or "10 µl" in p_name or "10ul" in p_name or "machine_2" in p_name or ("10" in p_name and "1000" not in p_name):
             return {
                 "3x [8-Tip Both Plates] Drug Addition to EHM (7.5 µL) + Mix": lambda: self.action_load_10ul_3x_8tip_both_plates(7.5),
                 "3x [8-Tip Both Plates] Drug Addition to EHM (5.0 µL) + Mix": lambda: self.action_load_10ul_3x_8tip_both_plates(5.0),
@@ -3481,7 +3465,7 @@ class LIMSMasterApp:
                 "[Triplicate Assay] Drug Addition to EHM (1.5 µL) + Mix": lambda: self.action_load_10ul_triplicate_drug_addition(1.5),
                 "[Triplicate Assay] Drug Addition to EHM (1.25 µL) + Mix": lambda: self.action_load_10ul_triplicate_drug_addition(1.25),
             }
-        elif "300" in p_name:
+        elif "300" in p_name or "machine_3" in p_name:
             return {
                 "Prepping DMSO-Drug Dilution (3x Plate - 200 µL Limit)": self.action_load_300ul_dmso_dilution_3x_plate,
                 "Prepping DMSO-Drug Dilution (1x Plate - 200 µL Limit)": self.action_load_300ul_dmso_dilution_1x_plate,
@@ -3489,36 +3473,24 @@ class LIMSMasterApp:
                 "Drug Addition to EHM Plates (7.5 µL) + Mix": lambda: self.action_load_300ul_drug_addition(7.5),
                 "Drug Addition to EHM Plates (5.0 µL) + Mix": lambda: self.action_load_300ul_drug_addition(5.0),
             }
-        else:  # Fallback: 8-Channel Multi (8×1000 µL) [Ca2+ Curve / Media Change]
-            return {
-                "Ca2+ Curve (8 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(8.0),
-                "Ca2+ Curve (7 mM High-Ca) + Wait & FOC48": lambda: self.action_load_8ch_ca2_curve_foc48(7.0),
-                "Media Change (Plates 5 & 6 — 500 µL Dispense)": self.action_load_8ch_1000ul_media_change_protocol,
-                "Fresh Media Only Multi-Dispense (22 steps)": self.action_load_8ch_fresh_media_only,
-                "Test Slot 5 Media Removal (Col 3 Tips ➔ Return Col 1)": self.action_load_slot5_media_removal_test,
-            }
+        return {}
 
     def _update_protocol_dropdown(self, event=None):
-        """Updates the protocol combobox choices to match the currently selected pipettor."""
-        pipettor = self.proto_pipettor_var.get() if hasattr(self, 'proto_pipettor_var') else self.head_mode_var.get()
+        """Updates Protocol Runner choices strictly to match the hardware selected in '1. Jog & Hardware'."""
+        pipettor = self.head_mode_var.get()
+        if hasattr(self, 'proto_pipettor_var'):
+            self.proto_pipettor_var.set(pipettor)
         protocols_map = self._get_protocols_for_pipettor(pipettor)
         choices = list(protocols_map.keys())
         if hasattr(self, 'proto_workflow_cb'):
             self.proto_workflow_cb['values'] = choices
             cur = self.proto_workflow_var.get() if hasattr(self, 'proto_workflow_var') else ""
-            if cur not in choices and choices:
-                self.proto_workflow_var.set(choices[0])
-
-    def _on_proto_pipettor_selected(self, event=None):
-        """Called when user changes pipettor dropdown in the protocol panel."""
-        sel_pipettor = self.proto_pipettor_var.get()
-        self.switch_pipettor_head(sel_pipettor, quiet=True)
-        self._update_protocol_dropdown()
+            if cur not in choices:
+                self.proto_workflow_var.set(choices[0] if choices else "")
 
     def _execute_selected_protocol_load(self):
-        """Loads the currently selected protocol in the dropdown."""
-        pipettor = self.proto_pipettor_var.get()
-        self.switch_pipettor_head(pipettor, quiet=True)
+        """Loads the selected protocol for the active hardware configured in '1. Jog & Hardware'."""
+        pipettor = self.head_mode_var.get()
         proto_name = self.proto_workflow_var.get()
         protocols_map = self._get_protocols_for_pipettor(pipettor)
         loader_fn = protocols_map.get(proto_name)
@@ -4799,6 +4771,8 @@ class LIMSMasterApp:
             self.root.title(f"Biohit Master GUI — [Station: {station_name}]{init_badge}{theme_badge}")
         if hasattr(self, "lbl_station_badge"):
             self.lbl_station_badge.config(text=f"🏢 {station_name}")
+        if hasattr(self, "lbl_hw_station_badge"):
+            self.lbl_hw_station_badge.config(text=f"🏢 {station_name}")
         if hasattr(self, "lbl_head_init_status"):
             if getattr(self, "is_head_initialized", False):
                 self.lbl_head_init_status.config(text="● INITIALIZED", bg="#198754", fg="white")
@@ -4845,10 +4819,11 @@ class LIMSMasterApp:
         prof_tip_vol = float(cfg.get("tip_volume", 10.0 if "10ul" in profile_id else (1000.0 if "1000" in profile_id else 250.0)))
 
         self.lims.pipettor.reconfigure(tip_volume=prof_tip_vol, multichannel=prof_multi)
-        head_label = cfg.get("head_name", "8-Channel Multi (1-10 µL)" if "10ul" in profile_id else "8-Channel Multi (8×1000 µL)")
-        self.head_mode_var.set(head_label)
-        if hasattr(self, "proto_pipettor_var"):
-            self.proto_pipettor_var.set(head_label)
+        self.lims.hw.pipettor = self.lims.pipettor
+        head_name = cfg.get("head_name", "8-Channel Multi (1-10 µL)" if "10ul" in profile_id else "8-Channel Multi (8×1000 µL)")
+        _, target_vol, head_label, badge_txt, badge_bg, _ = self._head_metadata(
+            head_name=head_name, multichannel=prof_multi, tip_volume=prof_tip_vol
+        )
 
         # Synchronize head initialization state with hardware initialization state
         hw_ready = bool(getattr(self.lims.hw, "is_initialized", False))
@@ -4856,8 +4831,7 @@ class LIMSMasterApp:
         self.initialized_head = profile_id if hw_ready else None
 
         self.apply_default_deck_for_profile(profile_id)
-        self.update_window_title()
-        self._update_protocol_dropdown()
+        self._sync_hardware_state_to_ui(head_label, badge_txt, badge_bg, prof_multi, target_vol)
         if hasattr(self, "draw_deck"):
             self.draw_deck()
 
