@@ -807,6 +807,86 @@ def test_ca2_curve_foc48(app):
 
     print("PASS: FOC48 completion detection strictly ignores unrelated Explorer/'Save' windows!")
 
+    # 7. Verify FOC48 XML selection from import dir, <exportPath> plate listing, and config.json memory
+    import tempfile as _tf
+    prev_imp = os.environ.get("ROBOLAB_FOC48_IMPORT_DIR")
+    prev_cfg = os.environ.get("ROBOLAB_BIOHIT_CONFIG_DIR")
+    try:
+        with _tf.TemporaryDirectory() as tmp_base:
+            imp_dir = os.path.join(tmp_base, "import")
+            cfg_dir = os.path.join(tmp_base, "biohit_cfg")
+            exp_default = os.path.join(tmp_base, "FOC48_DATA", "2026_default")
+            exp_cyt = os.path.join(tmp_base, "FOC48_DATA", "2026_cyt")
+            os.makedirs(imp_dir, exist_ok=True)
+            os.makedirs(cfg_dir, exist_ok=True)
+            os.makedirs(os.path.join(exp_default, "20260917a_autoorgan_plate_1"), exist_ok=True)
+            os.makedirs(os.path.join(exp_default, "20260917b_autoorgan_plate_2"), exist_ok=True)
+            os.makedirs(os.path.join(exp_cyt, "20261230_ca_curve_plate_A"), exist_ok=True)
+            os.makedirs(os.path.join(exp_cyt, "20261230_ca_curve_plate_B"), exist_ok=True)
+
+            # Fake FOC48 executable inside import_dir
+            fake_exe = os.path.join(imp_dir, "FOC48_20240227.exe")
+            with open(fake_exe, "w") as f:
+                f.write("")
+
+            with open(os.path.join(imp_dir, "myrPlate.xml"), "w") as f:
+                f.write(
+                    f"<! non-standard comment>\n"
+                    f"<exportPath>{exp_default}</exportPath>\n"
+                    f"<duration>90</duration>\n<saveTime>60</saveTime>\n"
+                )
+            with open(os.path.join(imp_dir, "myrPlate_cyt_0.xml"), "w") as f:
+                f.write(
+                    f"<! Parameters that modify the saving behaviour>\n"
+                    f"<exportPath>{exp_cyt}</exportPath>\n"
+                    f"<duration>30</duration> <! comment>\n<saveTime>10</saveTime>\n"
+                )
+            with open(os.path.join(imp_dir, "profiles_settings.xml"), "w") as f:
+                f.write("<settings/>")
+
+            os.environ["ROBOLAB_FOC48_IMPORT_DIR"] = imp_dir
+            os.environ["ROBOLAB_BIOHIT_CONFIG_DIR"] = cfg_dir
+
+            xmls = _fa.get_available_xml_files()
+            assert xmls == ["myrPlate.xml", "myrPlate_cyt_0.xml"], f"Expected myrPlate*.xml with default first, got {xmls}"
+
+            foc_exe, foc_xml = _fa.get_default_paths(xml_path="myrPlate_cyt_0.xml")
+            assert foc_exe == fake_exe, f"Expected FOC48 exe in import_dir, got {foc_exe}"
+            assert foc_xml == os.path.join(imp_dir, "myrPlate_cyt_0.xml"), f"Unexpected xml path: {foc_xml}"
+
+            cyt_params = _fa.parse_xml_parameters("myrPlate_cyt_0.xml")
+            assert cyt_params["duration"] == 30 and cyt_params["saveTime"] == 10
+            assert cyt_params["exportPath"] == exp_cyt
+
+            # GUI combobox dynamic plate refresh + config.json per-protocol persistence
+            app.loaded_protocol_name = "[8-CH] Ca2+ Curve (8 mM High-Ca) + Wait & FOC48"
+            app.foc_xml_var.set("myrPlate.xml")
+            app._refresh_foc48_xml_and_plates(persist=False)
+            assert list(app.cbx_foc_exp["values"]) == ["20260917b_autoorgan_plate_2", "20260917a_autoorgan_plate_1"]
+
+            app.foc_xml_var.set("myrPlate_cyt_0.xml")
+            app._on_foc48_xml_changed()
+            assert list(app.cbx_foc_exp["values"]) == ["20261230_ca_curve_plate_B", "20261230_ca_curve_plate_A"]
+            assert app.foc_exp_var.get() == "20261230_ca_curve_plate_B"
+
+            # Verify remembered in config.json and restored for Ca2+ Curve
+            assert app.profile_manager.get_foc48_xml(protocol_key="ca2_curve") == "myrPlate_cyt_0.xml"
+            app.foc_xml_var.set("myrPlate.xml")
+            app._restore_foc48_xml_for_protocol("[8-CH] Ca2+ Curve (7 mM High-Ca) + Wait & FOC48")
+            assert app.foc_xml_var.get() == "myrPlate_cyt_0.xml"
+            assert list(app.cbx_foc_exp["values"]) == ["20261230_ca_curve_plate_B", "20261230_ca_curve_plate_A"]
+    finally:
+        if prev_imp is None:
+            os.environ.pop("ROBOLAB_FOC48_IMPORT_DIR", None)
+        else:
+            os.environ["ROBOLAB_FOC48_IMPORT_DIR"] = prev_imp
+        if prev_cfg is None:
+            os.environ.pop("ROBOLAB_BIOHIT_CONFIG_DIR", None)
+        else:
+            os.environ["ROBOLAB_BIOHIT_CONFIG_DIR"] = prev_cfg
+
+    print("PASS: FOC48 myrPlate*.xml selector, <exportPath> plate refresh, and config.json persistence verified!")
+
 
 if __name__ == "__main__":
     main()

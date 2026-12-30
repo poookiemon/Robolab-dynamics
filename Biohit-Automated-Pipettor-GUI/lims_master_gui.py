@@ -2934,26 +2934,32 @@ class LIMSMasterApp:
                                                variable=self.manual_mode_var, command=self._toggle_wf_inputs)
         self.chk_manual_mode.pack(fill=tk.X, pady=(0, 4))
 
-        foc_frame = ttk.LabelFrame(pane_ctrl, text="🔬 FOC48 Experiment Selection", padding=4)
+        foc_frame = ttk.LabelFrame(pane_ctrl, text="🔬 FOC48 XML & Target Plate", padding=4)
         foc_frame.pack(fill=tk.X, pady=(0, 4))
-        ttk.Label(foc_frame, text="Target Experiment (Plate 1 = 17a, Plate 2 = 17b):", font=("Arial", 8, "bold")).pack(anchor="w")
-        foc_presets = [
-            "17b (Plate 2 - 1st in list)",
-            "17a (Plate 1 - 2nd in list)",
-            "Row 1 (1st Experiment)",
-            "Row 2 (2nd Experiment)",
-            "Row 3 (3rd Experiment)"
-        ]
-        try:
-            import foc_automation
-            for exp_dir in foc_automation.get_available_experiments():
-                if exp_dir not in foc_presets:
-                    foc_presets.append(exp_dir)
-        except Exception:
-            pass
-        self.foc_exp_var = tk.StringVar(value=foc_presets[0])
-        self.cbx_foc_exp = ttk.Combobox(foc_frame, textvariable=self.foc_exp_var, values=foc_presets, state="normal")
-        self.cbx_foc_exp.pack(fill=tk.X, pady=(2, 0))
+
+        ttk.Label(foc_frame, text="FOC48 XML (C:\\labhub\\import):", font=("Arial", 8, "bold")).pack(anchor="w")
+        xml_row = ttk.Frame(foc_frame)
+        xml_row.pack(fill=tk.X, pady=(2, 3))
+        saved_xml = (
+            self.profile_manager.get_foc48_xml(default="myrPlate.xml")
+            if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "get_foc48_xml")
+            else "myrPlate.xml"
+        )
+        self.foc_xml_var = tk.StringVar(value=saved_xml)
+        self.cbx_foc_xml = ttk.Combobox(xml_row, textvariable=self.foc_xml_var, values=[saved_xml], state="normal")
+        self.cbx_foc_xml.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.cbx_foc_xml.bind("<<ComboboxSelected>>", self._on_foc48_xml_changed)
+        self.cbx_foc_xml.bind("<FocusOut>", self._on_foc48_xml_changed)
+        ttk.Button(xml_row, text="📂", width=3, command=self._browse_foc48_xml).pack(side=tk.LEFT, padx=(2, 0))
+        ttk.Button(xml_row, text="↻", width=3, command=self._refresh_foc48_xml_and_plates).pack(side=tk.LEFT, padx=(2, 0))
+
+        ttk.Label(foc_frame, text="Target Plate (from XML <exportPath>):", font=("Arial", 8, "bold")).pack(anchor="w")
+        self.foc_exp_var = tk.StringVar(value="")
+        self.cbx_foc_exp = ttk.Combobox(foc_frame, textvariable=self.foc_exp_var, values=[], state="normal")
+        self.cbx_foc_exp.pack(fill=tk.X, pady=(2, 1))
+        self.lbl_foc_export_path = ttk.Label(foc_frame, text="", font=("Arial", 7, "italic"), foreground="#555")
+        self.lbl_foc_export_path.pack(anchor="w")
+        self._refresh_foc48_xml_and_plates(persist=False)
 
         self.input_frame = ttk.Frame(pane_ctrl)
         self.input_frame.pack(fill=tk.X, expand=True)
@@ -3374,6 +3380,8 @@ class LIMSMasterApp:
             self.workflow_sequence.append(step)
             self.wf_box.insert(tk.END, self._format_step_msg(step))
         self._update_estimated_timer_preview()
+        if hasattr(self, "_restore_foc48_xml_for_protocol"):
+            self._restore_foc48_xml_for_protocol(protocol_name)
         if hasattr(self, '_refresh_tip_memory_badge'):
             self._refresh_tip_memory_badge("Slot_4")
         self.logger.info(f"Loaded {protocol_name} ({len(loaded_sequence)} steps into Protocol Runner).")
@@ -8958,36 +8966,118 @@ class LIMSMasterApp:
         top.wait_window()
         return user_confirmed["status"]
 
+    def _foc48_protocol_memory_key(self, protocol_name: Optional[str] = None) -> Optional[str]:
+        """Return a stable protocol category key for remembering protocol-specific FOC48 XML (e.g. Ca2+ -> myrPlate_cyt_0.xml)."""
+        name = str(protocol_name or getattr(self, "loaded_protocol_name", "") or "").lower()
+        if "ca2" in name or "calcium" in name or "crc" in name:
+            return "ca2_curve"
+        if name:
+            return re.sub(r"[^a-z0-9]+", "_", name).strip("_")[:48] or None
+        return None
+
+    def _restore_foc48_xml_for_protocol(self, protocol_name: Optional[str] = None):
+        """Restore the remembered FOC48 XML for this protocol (e.g., myrPlate_cyt_0.xml for Ca2+ Curve) and refresh plates."""
+        if not hasattr(self, "foc_xml_var"):
+            return
+        pkey = self._foc48_protocol_memory_key(protocol_name)
+        if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "get_foc48_xml"):
+            remembered = self.profile_manager.get_foc48_xml(protocol_key=pkey, default="myrPlate.xml")
+            if remembered:
+                self.foc_xml_var.set(remembered)
+        self._refresh_foc48_xml_and_plates(persist=False)
+
+    def _browse_foc48_xml(self):
+        import foc_automation
+        init_dir = foc_automation.get_import_dir()
+        chosen = filedialog.askopenfilename(
+            title="Select FOC48 myrPlate XML",
+            initialdir=init_dir if os.path.isdir(init_dir) else None,
+            filetypes=[("FOC48 XML", "*.xml"), ("All Files", "*.*")],
+        )
+        if chosen:
+            imp_dir = os.path.normcase(os.path.abspath(init_dir))
+            chosen_dir = os.path.normcase(os.path.dirname(os.path.abspath(chosen)))
+            val = os.path.basename(chosen) if chosen_dir == imp_dir else chosen
+            self.foc_xml_var.set(val)
+            self._on_foc48_xml_changed()
+
+    def _on_foc48_xml_changed(self, event=None):
+        self._refresh_foc48_xml_and_plates(persist=True)
+
+    def _refresh_foc48_xml_and_plates(self, persist: bool = False):
+        """Refresh available myrPlate*.xml files from C:\\labhub\\import and target plates from the chosen XML's <exportPath>."""
+        try:
+            import foc_automation
+            xml_choices = foc_automation.get_available_xml_files()
+        except Exception:
+            foc_automation = None
+            xml_choices = ["myrPlate.xml"]
+
+        cur_xml = self.foc_xml_var.get().strip() if hasattr(self, "foc_xml_var") else "myrPlate.xml"
+        if not cur_xml:
+            cur_xml = xml_choices[0] if xml_choices else "myrPlate.xml"
+        if cur_xml not in xml_choices:
+            xml_choices = [cur_xml] + list(xml_choices)
+
+        if hasattr(self, "cbx_foc_xml"):
+            self.cbx_foc_xml["values"] = xml_choices
+            self.foc_xml_var.set(cur_xml)
+
+        if persist and getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "set_foc48_xml"):
+            pkey = self._foc48_protocol_memory_key()
+            self.profile_manager.set_foc48_xml(cur_xml, protocol_key=pkey)
+
+        export_path = r"C:\labhub\FOC48_DATA\2026"
+        plates = []
+        if foc_automation is not None:
+            try:
+                params = foc_automation.parse_xml_parameters(xml_path=cur_xml)
+                export_path = params.get("exportPath", export_path)
+                plates = foc_automation.get_available_experiments(export_path=export_path, xml_path=cur_xml)
+            except Exception:
+                plates = []
+
+        if hasattr(self, "lbl_foc_export_path"):
+            self.lbl_foc_export_path.config(text=f"exportPath: {export_path}")
+
+        if hasattr(self, "cbx_foc_exp"):
+            self.cbx_foc_exp["values"] = plates
+            cur_plate = self.foc_exp_var.get().strip()
+            if plates:
+                if not cur_plate or cur_plate not in plates:
+                    self.foc_exp_var.set(plates[0])
+
     def prompt_foc48_settings_for_run(self) -> bool:
-        """Ask operator where FOC48 should save and set wait duration before starting a FOC48 run."""
+        """Ask operator which FOC48 XML (C:\\labhub\\import), target plate (from <exportPath>), and wait duration to use."""
         seq = getattr(self, "workflow_sequence", []) or []
         foc_steps = [s for s in seq if "FOC48" in str(s.get("action", ""))]
         if not foc_steps:
             self.run_foc_experiment = None
+            self.run_foc_xml_path = None
             self.run_incubate_wait_override_sec = None
             return True
 
+        pkey = self._foc48_protocol_memory_key()
+        cur_xml = self.foc_xml_var.get().strip() if hasattr(self, "foc_xml_var") else ""
+        if not cur_xml and getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "get_foc48_xml"):
+            cur_xml = self.profile_manager.get_foc48_xml(protocol_key=pkey, default="myrPlate.xml")
+        cur_xml = cur_xml or "myrPlate.xml"
+
         if getattr(self, "headless_test_mode", False) or not hasattr(self, "root") or not self.root:
+            self.run_foc_xml_path = cur_xml
             return True
 
-        presets = [
-            "17b (Plate 2 - 1st in list)",
-            "17a (Plate 1 - 2nd in list)",
-            "Row 1 (1st Experiment)",
-            "Row 2 (2nd Experiment)",
-            "Row 3 (3rd Experiment)",
-        ]
         try:
             import foc_automation
-            for exp_dir in foc_automation.get_available_experiments():
-                if exp_dir not in presets:
-                    presets.append(exp_dir)
+            xml_choices = foc_automation.get_available_xml_files()
         except Exception:
-            pass
+            foc_automation = None
+            xml_choices = ["myrPlate.xml"]
+
+        if cur_xml not in xml_choices:
+            xml_choices = [cur_xml] + list(xml_choices)
 
         cur_exp = self.foc_exp_var.get().strip() if hasattr(self, "foc_exp_var") else ""
-        if cur_exp and cur_exp not in presets:
-            presets.insert(0, cur_exp)
 
         default_wait = next(
             (float(s.get("volume", 180.0) or 180.0) for s in seq if "Incubate" in str(s.get("action", ""))),
@@ -8995,13 +9085,13 @@ class LIMSMasterApp:
         )
 
         top = tk.Toplevel(self.root)
-        top.title("FOC48 Save Folder & Wait Time")
-        top.geometry("540x330")
+        top.title("FOC48 XML, Target Plate & Wait Time")
+        top.geometry("580x410")
         top.transient(self.root)
         top.grab_set()
         try:
-            rx = self.root.winfo_rootx() + (self.root.winfo_width() // 2) - 270
-            ry = self.root.winfo_rooty() + (self.root.winfo_height() // 2) - 165
+            rx = self.root.winfo_rootx() + (self.root.winfo_width() // 2) - 290
+            ry = self.root.winfo_rooty() + (self.root.winfo_height() // 2) - 205
             top.geometry(f"+{max(0, rx)}+{max(0, ry)}")
         except Exception:
             pass
@@ -9017,7 +9107,7 @@ class LIMSMasterApp:
         ).pack(anchor="w")
         tk.Label(
             hdr,
-            text="Select where FOC48 should save this plate's recordings and wait time before each scan.",
+            text="Choose the myrPlate XML from C:\\labhub\\import and target plate from its <exportPath>.",
             font=("Arial", 9),
             bg="#0d6efd",
             fg="#e7f1ff",
@@ -9026,10 +9116,65 @@ class LIMSMasterApp:
         body = ttk.Frame(top, padding=14)
         body.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(body, text="FOC48 Save Folder / Experiment (Left List in FOC48):", font=("Arial", 9, "bold")).pack(anchor="w")
-        exp_var = tk.StringVar(value=cur_exp or presets[0])
-        cb_exp = ttk.Combobox(body, textvariable=exp_var, values=presets, state="normal")
+        ttk.Label(body, text="FOC48 XML File (C:\\labhub\\import):", font=("Arial", 9, "bold")).pack(anchor="w")
+        xml_row = ttk.Frame(body)
+        xml_row.pack(fill=tk.X, pady=(4, 4))
+        xml_var = tk.StringVar(value=cur_xml)
+        cb_xml = ttk.Combobox(xml_row, textvariable=xml_var, values=xml_choices, state="normal")
+        cb_xml.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        lbl_xml_meta = ttk.Label(body, text="", font=("Consolas", 8), foreground="#0056b3")
+        lbl_xml_meta.pack(anchor="w", pady=(0, 10))
+
+        ttk.Label(body, text="Target Plate / Experiment Folder (from XML <exportPath>):", font=("Arial", 9, "bold")).pack(anchor="w")
+        exp_var = tk.StringVar(value=cur_exp)
+        cb_exp = ttk.Combobox(body, textvariable=exp_var, values=[], state="normal")
         cb_exp.pack(fill=tk.X, pady=(4, 12))
+
+        def _sync_plates_for_xml(event=None):
+            sel_xml = xml_var.get().strip() or "myrPlate.xml"
+            exp_path = r"C:\labhub\FOC48_DATA\2026"
+            dur_s, save_s = 90, 60
+            plate_dirs = []
+            if foc_automation is not None:
+                try:
+                    p = foc_automation.parse_xml_parameters(xml_path=sel_xml)
+                    exp_path = p.get("exportPath", exp_path)
+                    dur_s = p.get("duration", 90)
+                    save_s = p.get("saveTime", 60)
+                    plate_dirs = foc_automation.get_available_experiments(export_path=exp_path, xml_path=sel_xml)
+                except Exception:
+                    plate_dirs = []
+            lbl_xml_meta.config(text=f"exportPath: {exp_path}  |  duration={dur_s}s, saveTime={save_s}s  ({len(plate_dirs)} plates)")
+            cb_exp["values"] = plate_dirs
+            cur_p = exp_var.get().strip()
+            if plate_dirs and (not cur_p or cur_p not in plate_dirs):
+                exp_var.set(plate_dirs[0])
+
+        def _browse_modal_xml():
+            init_d = foc_automation.get_import_dir() if foc_automation else r"C:\labhub\import"
+            picked = filedialog.askopenfilename(
+                title="Select FOC48 myrPlate XML",
+                initialdir=init_d if os.path.isdir(init_d) else None,
+                filetypes=[("FOC48 XML", "*.xml"), ("All Files", "*.*")],
+                parent=top,
+            )
+            if picked:
+                val = (
+                    os.path.basename(picked)
+                    if os.path.normcase(os.path.dirname(os.path.abspath(picked))) == os.path.normcase(os.path.abspath(init_d))
+                    else picked
+                )
+                xml_var.set(val)
+                cur_vals = list(cb_xml["values"])
+                if val not in cur_vals:
+                    cb_xml["values"] = [val] + cur_vals
+                _sync_plates_for_xml()
+
+        ttk.Button(xml_row, text="Browse...", command=_browse_modal_xml).pack(side=tk.LEFT, padx=(6, 0))
+        cb_xml.bind("<<ComboboxSelected>>", _sync_plates_for_xml)
+        cb_xml.bind("<FocusOut>", _sync_plates_for_xml)
+        _sync_plates_for_xml()
 
         wait_row = ttk.Frame(body)
         wait_row.pack(fill=tk.X, pady=(0, 10))
@@ -9040,7 +9185,7 @@ class LIMSMasterApp:
 
         ttk.Label(
             body,
-            text="Automation will launch FOC48_autoOrgan, click the selected folder on the left,\nclick the 1st measurement program on the right, enable autoClose, click Save All, and wait.",
+            text="Launches FOC48 directly with the chosen XML, selects the chosen plate folder on the left,\nclicks the 1st measurement on the right, enables autoClose, clicks Save All, and waits.",
             font=("Arial", 8),
             foreground="#555",
             justify=tk.LEFT,
@@ -9049,17 +9194,26 @@ class LIMSMasterApp:
         confirmed = {"ok": False}
 
         def on_confirm():
-            chosen = exp_var.get().strip() or presets[0]
+            chosen_xml = xml_var.get().strip() or "myrPlate.xml"
+            chosen = exp_var.get().strip()
+            if not chosen and cb_exp["values"]:
+                chosen = cb_exp["values"][0]
             try:
                 w_sec = max(0.0, float(wait_var.get().strip()))
             except ValueError:
                 messagebox.showerror("Invalid Wait Time", "Enter a valid number of seconds (>= 0).", parent=top)
                 return
-            if hasattr(self, "foc_exp_var"):
+            if hasattr(self, "foc_xml_var"):
+                self.foc_xml_var.set(chosen_xml)
+            if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "set_foc48_xml"):
+                self.profile_manager.set_foc48_xml(chosen_xml, protocol_key=pkey)
+            self._refresh_foc48_xml_and_plates(persist=False)
+            if hasattr(self, "foc_exp_var") and chosen:
                 self.foc_exp_var.set(chosen)
+            self.run_foc_xml_path = chosen_xml
             self.run_foc_experiment = chosen
             self.run_incubate_wait_override_sec = w_sec
-            self.logger.info(f"[FOC48 SETUP] Save location='{chosen}' | Incubate wait={w_sec:.0f}s per scan")
+            self.logger.info(f"[FOC48 SETUP] XML='{chosen_xml}' | Plate='{chosen}' | Incubate wait={w_sec:.0f}s per scan")
             confirmed["ok"] = True
             top.destroy()
 
@@ -9375,7 +9529,22 @@ class LIMSMasterApp:
                                     run_exp = (getattr(self, 'run_foc_experiment', None) or '').strip()
                                     global_exp = self.foc_exp_var.get().strip() if hasattr(self, 'foc_exp_var') else ''
                                     chosen_exp = step_exp if (step_exp and step_exp.upper() != 'A1') else (run_exp or global_exp or step_exp)
-                                    foc_automation.execute_foc48_measurement(plate_name=chosen_exp, logger=self.logger)
+                                    chosen_xml = (
+                                        (getattr(self, 'run_foc_xml_path', None) or '').strip()
+                                        or (self.foc_xml_var.get().strip() if hasattr(self, 'foc_xml_var') else '')
+                                        or 'myrPlate.xml'
+                                    )
+                                    try:
+                                        foc_automation.execute_foc48_measurement(
+                                            plate_name=chosen_exp,
+                                            xml_path=chosen_xml,
+                                            logger=self.logger,
+                                        )
+                                    except TypeError:
+                                        foc_automation.execute_foc48_measurement(
+                                            plate_name=chosen_exp,
+                                            logger=self.logger,
+                                        )
                                 except Exception as foc_err:
                                     self.logger.error(f"FOC48 Automation Error: {foc_err}")
                             elif "Data Analysis" in action:

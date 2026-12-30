@@ -40,49 +40,114 @@ MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 
 
-def get_default_paths():
-    """Returns candidate paths for FOC48 executable/shortcut and XML parameters."""
+def get_import_dir(import_dir=None):
+    """Return the FOC48 import directory (default: C:\\labhub\\import, overridable via ROBOLAB_FOC48_IMPORT_DIR)."""
+    if import_dir and str(import_dir).strip():
+        return str(import_dir).strip()
+    env_dir = os.environ.get('ROBOLAB_FOC48_IMPORT_DIR', '').strip()
+    if env_dir:
+        return env_dir
+    for cand in (r'C:\labhub\import', r'C:\Labhub\Import'):
+        if os.path.isdir(cand):
+            return cand
+    return r'C:\labhub\import'
+
+
+def get_available_xml_files(import_dir=None):
+    """Return discovered myrPlate*.xml filenames in C:\\labhub\\import (default 'myrPlate.xml' first)."""
+    imp_dir = get_import_dir(import_dir)
+    found = []
+    if os.path.isdir(imp_dir):
+        try:
+            all_xmls = [
+                f for f in os.listdir(imp_dir)
+                if f.lower().endswith('.xml') and os.path.isfile(os.path.join(imp_dir, f))
+            ]
+            myr_xmls = [f for f in all_xmls if 'myrplate' in f.lower()]
+            if not myr_xmls:
+                myr_xmls = [f for f in all_xmls if 'profiles_settings' not in f.lower()]
+            found = sorted(myr_xmls, key=lambda n: (0 if n.lower() == 'myrplate.xml' else 1, n.lower()))
+        except Exception:
+            found = []
+    if not found:
+        return ['myrPlate.xml']
+    return found
+
+
+def resolve_xml_path(xml_name_or_path=None, import_dir=None):
+    """Resolve an XML filename or absolute path into a full path under C:\\labhub\\import."""
+    imp_dir = get_import_dir(import_dir)
+    if xml_name_or_path and str(xml_name_or_path).strip():
+        raw = str(xml_name_or_path).strip()
+        if os.path.isabs(raw) or os.path.sep in raw or ('/' in raw):
+            return raw
+        return os.path.join(imp_dir, raw)
+    default_xml = os.path.join(imp_dir, 'myrPlate.xml')
+    if os.path.exists(default_xml):
+        return default_xml
+    avail = get_available_xml_files(imp_dir)
+    return os.path.join(imp_dir, avail[0])
+
+
+def get_default_paths(xml_path=None, import_dir=None):
+    """Return (foc_executable, xml_path), preferring FOC48*.exe in C:\\labhub\\import so CLI XML args are honored."""
+    imp_dir = get_import_dir(import_dir)
     desktop_dir = os.path.join(os.path.expanduser('~'), 'Desktop')
-    candidates_foc = [
-        r'C:\Users\labhub\Desktop\FOC48_autoOrgan.lnk',
-        os.path.join(desktop_dir, 'FOC48_autoOrgan.lnk'),
-        r'C:\Users\labhub\Desktop\FOC48_autoOrgan.exe',
-        os.path.join(desktop_dir, 'FOC48_autoOrgan.exe'),
-        r'C:\labhub\import\FOC48_autoOrgan.exe',
-        r'C:\Labhub\Import\FOC48_autoOrgan.exe',
+
+    candidates_foc = []
+    if os.path.isdir(imp_dir):
+        try:
+            imp_exes = sorted(
+                [
+                    os.path.join(imp_dir, f)
+                    for f in os.listdir(imp_dir)
+                    if f.lower().startswith('foc48') and f.lower().endswith('.exe')
+                    and os.path.isfile(os.path.join(imp_dir, f))
+                ],
+                reverse=True,
+            )
+            candidates_foc.extend(imp_exes)
+        except Exception:
+            pass
+
+    for c in (
+        os.path.join(imp_dir, 'FOC48_20240227.exe'),
+        os.path.join(imp_dir, 'FOC48_autoOrgan.exe'),
         r'C:\labhub\import\FOC48_20240227.exe',
         r'C:\Labhub\Import\FOC48_20240227.exe',
-    ]
-    candidates_xml = [
-        r'C:\labhub\import\myrPlate.xml',
-        r'C:\Labhub\Import\myrPlate.xml',
-        r'C:\labhub\import\myrPlate_Stim_0.xml',
-        r'C:\Labhub\Import\myrPlate_Stim_0.xml',
-    ]
+        r'C:\labhub\import\FOC48_autoOrgan.exe',
+        r'C:\Labhub\Import\FOC48_autoOrgan.exe',
+        r'C:\Users\labhub\Desktop\FOC48_autoOrgan.exe',
+        os.path.join(desktop_dir, 'FOC48_autoOrgan.exe'),
+        r'C:\Users\labhub\Desktop\FOC48_autoOrgan.lnk',
+        os.path.join(desktop_dir, 'FOC48_autoOrgan.lnk'),
+    ):
+        if c not in candidates_foc:
+            candidates_foc.append(c)
 
     chosen_foc = next((p for p in candidates_foc if os.path.exists(p)), candidates_foc[0])
-    chosen_xml = next((p for p in candidates_xml if os.path.exists(p)), candidates_xml[0])
+    chosen_xml = resolve_xml_path(xml_path, imp_dir)
     return chosen_foc, chosen_xml
 
 
-def parse_xml_parameters(xml_path=None):
+def parse_xml_parameters(xml_path=None, import_dir=None):
     """
-    Reads <duration>, <saveTime>, and <exportPath> from myrPlate.xml using regex
-    (safe against non-standard <! ... > comments in myrPlate.xml).
+    Reads <duration>, <saveTime>, and <exportPath> from the selected myrPlate*.xml using regex
+    (safe against non-standard <! ... > comments in myrPlate XML files).
     Defaults to duration=90s, saveTime=60s, exportPath=C:\\labhub\\FOC48_DATA\\2026.
     """
-    if not xml_path:
-        _, xml_path = get_default_paths()
+    resolved_xml = resolve_xml_path(xml_path, import_dir)
 
     params = {
         'duration': 90,
         'saveTime': 60,
-        'exportPath': r'C:\labhub\FOC48_DATA\2026'
+        'exportPath': r'C:\labhub\FOC48_DATA\2026',
+        'xmlPath': resolved_xml,
     }
 
-    if xml_path and os.path.exists(xml_path):
+    if resolved_xml and os.path.exists(resolved_xml):
         try:
-            with open(xml_path, 'r', encoding='utf-8', errors='ignore') as f:
+            with open(resolved_xml, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
             m_dur = re.search(r'<duration>\s*(\d+)\s*</duration>', content, re.IGNORECASE)
             if m_dur:
@@ -100,11 +165,13 @@ def parse_xml_parameters(xml_path=None):
     return params
 
 
-def get_available_experiments(export_path=None):
-    """Returns a list of experiment folder names found in the FOC48 export directory."""
+def get_available_experiments(export_path=None, xml_path=None, import_dir=None):
+    """Return subdirectory names (plate choices) inside the selected XML's <exportPath>."""
     if not export_path:
-        export_path = parse_xml_parameters().get('exportPath', r'C:\labhub\FOC48_DATA\2026')
-    if os.path.isdir(export_path):
+        export_path = parse_xml_parameters(xml_path=xml_path, import_dir=import_dir).get(
+            'exportPath', r'C:\labhub\FOC48_DATA\2026'
+        )
+    if export_path and os.path.isdir(export_path):
         try:
             dirs = [d for d in os.listdir(export_path) if os.path.isdir(os.path.join(export_path, d))]
             return sorted(dirs, reverse=True)
@@ -586,41 +653,48 @@ def wait_for_foc_completion(foc_pid=None, main_hwnd=None, duration=90, save_time
     return True
 
 
-def execute_foc48_measurement(plate_name="", logger=None):
+def execute_foc48_measurement(plate_name="", xml_path=None, logger=None, import_dir=None):
     """
     Main entry point for 'System: FOC48 Measurement'.
-    1. Reads duration (90s) and saveTime (60s) from myrPlate.xml.
-    2. Launches FOC48_autoOrgan.
-    3. Selects Experiment (e.g. 17b for Plate 2 or 17a for Plate 1) and 1st Measurement.
+    1. Reads <duration>, <saveTime>, and <exportPath> from the selected myrPlate*.xml.
+    2. Launches FOC48 executable directly with the selected XML (cwd=C:\\labhub\\import).
+    3. Selects Target Plate/Experiment and 1st Measurement in the FOC48 Save dialog.
     4. Checks autoClose and clicks Save All once.
-    5. Waits for the full 90s measurement + 60s save + process exit before returning.
+    5. Waits for the full recording + save + process exit before returning.
     """
     log = logger.info if logger else print
     log_err = logger.error if logger else print
 
-    chosen_foc, chosen_xml = get_default_paths()
-    xml_params = parse_xml_parameters(chosen_xml)
+    chosen_foc, chosen_xml = get_default_paths(xml_path=xml_path, import_dir=import_dir)
+    xml_params = parse_xml_parameters(chosen_xml, import_dir=import_dir)
     duration = xml_params.get('duration', 90)
     save_time = xml_params.get('saveTime', 60)
+    export_path = xml_params.get('exportPath', r'C:\labhub\FOC48_DATA\2026')
 
-    log(f"[FOC48] Target Executable / Shortcut: {chosen_foc}")
+    log(f"[FOC48] Target Executable: {chosen_foc}")
     log(
         f"[FOC48] Parameter XML: {chosen_xml} "
-        f"(duration={duration}s, saveTime={save_time}s, Experiment='{plate_name or '17b (Default)'}')"
+        f"(exportPath='{export_path}', duration={duration}s, saveTime={save_time}s, Plate='{plate_name or 'Default'}')"
     )
 
     launched_proc = None
     if IS_WINDOWS:
         try:
             if chosen_foc.endswith('.lnk'):
-                log(f"[FOC48] Launching desktop shortcut: {chosen_foc}")
+                log(f"[FOC48] Launching shortcut fallback: {chosen_foc}")
                 os.startfile(chosen_foc)
             else:
+                launch_cwd = os.path.dirname(chosen_foc) if os.path.isdir(os.path.dirname(chosen_foc)) else get_import_dir(import_dir)
                 cmd = [chosen_foc]
-                if os.path.exists(chosen_xml):
-                    cmd.append(chosen_xml)
-                log(f"[FOC48] Launching subprocess: {cmd}")
-                launched_proc = subprocess.Popen(cmd)
+                if chosen_xml and os.path.exists(chosen_xml):
+                    xml_arg = (
+                        os.path.basename(chosen_xml)
+                        if os.path.normcase(os.path.dirname(os.path.abspath(chosen_xml))) == os.path.normcase(os.path.abspath(launch_cwd))
+                        else chosen_xml
+                    )
+                    cmd.append(xml_arg)
+                log(f"[FOC48] Launching subprocess (cwd='{launch_cwd}'): {cmd}")
+                launched_proc = subprocess.Popen(cmd, cwd=launch_cwd if os.path.isdir(launch_cwd) else None)
         except Exception as e:
             log_err(f"[FOC48] Error launching FOC48: {e}")
             fallback_lnk = r'C:\Users\labhub\Desktop\FOC48_autoOrgan.lnk'

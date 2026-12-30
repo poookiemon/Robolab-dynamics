@@ -469,6 +469,34 @@ class MachineProfileManager:
             cls.save_machine_config(existing, machine_id=tid, update_last_machine=(idx == 0))
 
     @classmethod
+    def get_foc48_xml(cls, protocol_key: Optional[str] = None, default: str = "myrPlate.xml") -> str:
+        """Return remembered FOC48 XML filename/path from C:/ProgramData/Biohit/config.json."""
+        cfg = cls.load_main_config()
+        if protocol_key:
+            by_proto = cfg.get("foc48_xml_by_protocol")
+            if isinstance(by_proto, dict):
+                val = str(by_proto.get(protocol_key) or "").strip()
+                if val:
+                    return val
+        val = str(cfg.get("foc48_xml") or "").strip()
+        return val or default
+
+    @classmethod
+    def set_foc48_xml(cls, xml_choice: str, protocol_key: Optional[str] = None) -> str:
+        """Remember FOC48 XML choice locally in C:/ProgramData/Biohit/config.json (globally and per protocol)."""
+        cleaned = str(xml_choice or "").strip() or "myrPlate.xml"
+        cfg = cls.load_main_config()
+        cfg["foc48_xml"] = cleaned
+        if protocol_key:
+            by_proto = cfg.get("foc48_xml_by_protocol")
+            if not isinstance(by_proto, dict):
+                by_proto = {}
+            by_proto[str(protocol_key)] = cleaned
+            cfg["foc48_xml_by_protocol"] = by_proto
+        cls.save_main_config(cfg)
+        return cleaned
+
+    @classmethod
     def get_display_name(cls, profile_id: Optional[str] = None) -> str:
         pid = profile_id or cls.get_active_profile_id()
         return PROFILE_CONFIGS.get(pid, {}).get("display_name", pid)
