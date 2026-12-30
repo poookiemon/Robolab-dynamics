@@ -93,6 +93,25 @@ class PathService:
         return cls._resolve_resource_subdir("assets", "assets", "assets")
 
     @classmethod
+    def get_biohit_config_dir(cls) -> Path:
+        """Return persistent local Biohit config directory (C:/ProgramData/Biohit on Windows)."""
+        override = os.environ.get("ROBOLAB_BIOHIT_CONFIG_DIR", "").strip()
+        if override:
+            target = Path(override)
+        elif sys.platform.startswith("win") or os.name == "nt":
+            prog_data = os.environ.get("ProgramData") or r"C:\ProgramData"
+            target = Path(prog_data) / "Biohit"
+        else:
+            target = Path.home() / ".robolab" / "Biohit"
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            return target
+        except Exception:
+            fallback = Path.home() / ".robolab" / "Biohit"
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
+
+    @classmethod
     def get_user_data_dir(cls) -> Path:
         """Return the path to user-writable configuration, profiles, and logs."""
         # Check if running from local repo root

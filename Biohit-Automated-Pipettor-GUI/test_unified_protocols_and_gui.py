@@ -258,6 +258,98 @@ def test_gui_loading():
         app.jog_vars["Z"].set(89.32)
         app.quick_safe_z()
         assert app.jog_vars["Z"].get() == 0.0
+
+        # 8. Test Protocol Selection, Deck Preservation & Machine ID -> config.<machineId>.json Persistence
+        print("\n--- 5. Testing Protocol/Deck Non-Reset & Hardware Machine ID Local Config ---")
+        import tempfile
+        app.head_mode_var.set("300 µL Single-Channel")
+        app._on_head_mode_combo()
+        chosen_1x = "Prepping DMSO-Drug Dilution (1x Plate - 200 µL Limit)"
+        app.proto_workflow_var.set(chosen_1x)
+        mock_dmso_seq = [
+            {"action": "Pick Up Tip", "slot": "Slot_4", "well": "A1", "labware": "tip_rack_1000ul.json"},
+            {"action": "Aspirate Media", "slot": "Slot_1", "well": "A1", "volume": 200.0, "labware": "reservoir_3_well.json", "label": "DMSO"},
+            {"action": "Aspirate Media", "slot": "Slot_3", "well": "A1", "volume": 50.0, "labware": "generic_96_well_plate.json"},
+            {"action": "Dispense Media", "slot": "Slot_5", "well": "A1", "volume": 50.0, "labware": "generic_96_well_plate.json"},
+            {"action": "Discard Tip", "slot": "Slot_2", "well": "A1", "labware": "waste_trough.json"},
+        ]
+        dmso_deck = {
+            "Slot_1": "reservoir_3_well.json",
+            "Slot_2": "waste_trough.json",
+            "Slot_3": "generic_96_well_plate.json",
+            "Slot_4": "tip_rack_1000ul.json",
+            "Slot_5": "generic_96_well_plate.json",
+            "Slot_6": "(Empty / Clearance)",
+        }
+        app.apply_drug_well_mapping_and_load(
+            mock_dmso_seq,
+            protocol_name="[300 µL Single] DMSO-Drug Serial Dilution (1x Plate - 200 µL Limit)",
+            deck_setup=dmso_deck,
+            chosen_wells=["B2"],
+            dmso_labware="reservoir_3_well.json",
+        )
+        assert app.head_mode_var.get() == "300 µL Single-Channel", f"Head reset to: {app.head_mode_var.get()}"
+        assert app.proto_workflow_var.get() == chosen_1x, f"Protocol dropdown reset to: {app.proto_workflow_var.get()}"
+        assert getattr(app.lims.deck_labware.get("Slot_2"), "source_file", None) == "waste_trough.json", "Slot_2 deck wiped!"
+
+        # Switching profile with preserve_deck=True must preserve custom EHM deck
+        ehm_lw_p = os.path.join(app.get_labware_dir(), "myriamed_48_well.json")
+        from working import Labware as _Labware
+        app.lims.deck_labware["Slot_5"] = _Labware(ehm_lw_p)
+        app.lims.deck_labware["Slot_5"].source_file = "myriamed_48_well.json"
+        app.switch_machine_profile("machine_1_8x1000", save_to_disk=False)
+        app.lims.deck_labware["Slot_5"] = _Labware(ehm_lw_p)
+        app.lims.deck_labware["Slot_5"].source_file = "myriamed_48_well.json"
+        app._populate_workflow_from_sequence(
+            [{"action": "Dispense Media", "slot": "Slot_5", "well": "A1", "volume": 7.5, "label": "300uL drug"}],
+            "[300 µL Single] Drug Addition to EHM",
+        )
+        assert getattr(app.lims.deck_labware.get("Slot_5"), "source_file", None) == "myriamed_48_well.json", "EHM Slot_5 overwritten by _populate_workflow_from_sequence!"
+
+        # Hardware Machine ID retrieval + config.json / config.<machineId>.json persistence
+        class _DummyLibUsbDev:
+            SymbolicName = r"\\?\usb#vid_199d&pid_0001#BH300_SN9988#{a5dcbf10}"
+        class _DummyComm:
+            LibUsbList = [_DummyLibUsbDev()]
+        class _DummyCtrl:
+            Comm = _DummyComm()
+        class _DummyInst:
+            Control = _DummyCtrl()
+        class _DummyHw:
+            _Pipettor__instrument = _DummyInst()
+
+        prev_env = os.environ.get("ROBOLAB_BIOHIT_CONFIG_DIR")
+        try:
+            with tempfile.TemporaryDirectory() as biohit_dir:
+                os.environ["ROBOLAB_BIOHIT_CONFIG_DIR"] = biohit_dir
+                app.profile_manager._active_hardware_machine_id = None
+                app.lims.pipettor.hardware = _DummyHw()
+                app.lims.hw.active_port = "NATIVE_PACKAGE_BRIDGE"
+                got_id = app.lims.hw.retrieve_machine_id()
+                assert got_id == "BH300_SN9988", f"Expected BH300_SN9988, got {got_id}"
+
+                app.calibrated_heights["plate96_aspirate_z"] = 99.15
+                info = app.apply_detected_machine_config(got_id)
+                assert info is not None
+                main_cfg_p = os.path.join(biohit_dir, "config.json")
+                mach_cfg_p = os.path.join(biohit_dir, "config.BH300_SN9988.json")
+                assert os.path.isfile(main_cfg_p) and os.path.isfile(mach_cfg_p)
+                with open(main_cfg_p, "r") as f:
+                    assert json.load(f)["last_machine"] == "BH300_SN9988"
+
+                # Simulate fresh restart reading config.json -> last_machine -> config.BH300_SN9988.json
+                app.profile_manager._active_hardware_machine_id = None
+                startup = app.profile_manager.ensure_startup_configs()
+                assert startup["config"]["last_machine"] == "BH300_SN9988"
+                assert abs(startup["machine_config"]["calibrated_heights"]["plate96_aspirate_z"] - 99.15) < 1e-4
+                print(f"PASS: Machine ID '{got_id}' retrieved -> config.json & config.{got_id}.json loaded cleanly.")
+        finally:
+            app.lims.pipettor.hardware = None
+            app.profile_manager._active_hardware_machine_id = None
+            if prev_env is None:
+                os.environ.pop("ROBOLAB_BIOHIT_CONFIG_DIR", None)
+            else:
+                os.environ["ROBOLAB_BIOHIT_CONFIG_DIR"] = prev_env
         print("PASS: Quick Safe Z verified (Z clearance reset to 0.0 mm).")
 
     finally:

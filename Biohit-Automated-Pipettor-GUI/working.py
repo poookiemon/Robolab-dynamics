@@ -198,6 +198,7 @@ class BiohitInterface:
     def __init__(self, pipettor: Pipettor = None, limits: dict = None):
         self.is_initialized = False
         self.active_port: Optional[str] = None
+        self.machine_id: Optional[str] = None
         self.pipettor = pipettor if pipettor else Pipettor()
         self.limits = limits if limits else {"max_x_mm": 300.0, "max_y_mm": 300.0, "max_z_mm": 310.0}
         self.z_home_count: int = 0
@@ -278,6 +279,137 @@ class BiohitInterface:
 
         return results
 
+    @staticmethod
+    def _extract_serial_from_usb_path(path_or_hwid: str) -> Optional[str]:
+        """Extract USB device serial/instance ID from a Windows SymbolicName or pyserial HWID."""
+        if not path_or_hwid:
+            return None
+        s = str(path_or_hwid).strip()
+        # Pyserial format often contains SER=<SERIAL>
+        for token in s.replace(";", " ").split():
+            if token.upper().startswith("SER=") and len(token) > 4:
+                val = token[4:].strip()
+                if val and not val.startswith("&"):
+                    return val
+        # Windows SymbolicName format: \\?\usb#vid_xxxx&pid_yyyy#<SERIAL>#{guid}
+        norm = s.replace("\\", "#")
+        parts = [p for p in norm.split("#") if p]
+        for idx, part in enumerate(parts):
+            if "vid_" in part.lower() and idx + 1 < len(parts):
+                cand = parts[idx + 1].strip()
+                if cand and not cand.startswith("&") and not cand.startswith("{"):
+                    return cand
+        return None
+
+    def retrieve_machine_id(self) -> Optional[str]:
+        """Retrieve unique connected Biohit machine/serial ID from driver, USB, or COM port."""
+        hw = getattr(self.pipettor, "hardware", None) if self.pipettor else None
+        is_sim = bool(self.active_port and "SIMULATION" in str(self.active_port).upper())
+
+        # 1. Direct hardware wrapper / test-double attributes or methods
+        if hw is not None:
+            for attr in ("get_machine_id", "get_serial", "get_hardware_id"):
+                fn = getattr(hw, attr, None)
+                if callable(fn):
+                    try:
+                        val = fn()
+                        if val and str(val).strip():
+                            self.machine_id = str(val).strip()
+                            return self.machine_id
+                    except Exception:
+                        pass
+            for attr in ("machine_id", "hardware_id", "device_id", "serial_number", "serial"):
+                val = getattr(hw, attr, None)
+                if val and not callable(val) and str(val).strip():
+                    self.machine_id = str(val).strip()
+                    return self.machine_id
+
+        if is_sim:
+            self.machine_id = None
+            return None
+
+        # 2. InstrumentLib.dll Control / Comm / LibUsb introspection
+        if hw is not None:
+            inst = (
+                getattr(hw, "_Pipettor__instrument", None)
+                or getattr(hw, "_instrument", None)
+                or getattr(hw, "instrument", None)
+            )
+            ctrl = getattr(inst, "Control", None) if inst is not None else getattr(hw, "Control", None)
+            comm = getattr(ctrl, "Comm", None) if ctrl is not None else getattr(hw, "Comm", None)
+
+            if ctrl is not None:
+                for c_attr in ("Serial", "EndpointID", "EndPoindID"):
+                    try:
+                        val = getattr(ctrl, c_attr, None)
+                        val = val() if callable(val) else val
+                        if val and str(val).strip() not in ("", "-1", "0"):
+                            self.machine_id = str(val).strip()
+                            return self.machine_id
+                    except Exception:
+                        pass
+
+            if comm is not None:
+                try:
+                    usb_list = getattr(comm, "LibUsbList", None) or getattr(comm, "mLibUsbList", None)
+                    usb_items = list(usb_list) if usb_list is not None else []
+                    for dev in usb_items:
+                        for sym_attr in ("SymbolicName", "DevicePath", "Name", "LIBUSB_NAME"):
+                            try:
+                                raw = getattr(dev, sym_attr, None)
+                                raw = raw() if callable(raw) else raw
+                                extracted = self._extract_serial_from_usb_path(str(raw or ""))
+                                if extracted:
+                                    self.machine_id = extracted
+                                    return self.machine_id
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+                for comm_attr in ("mlibUsbFilename", "EndpointID", "EndPoindID", "usbDevice"):
+                    try:
+                        raw = getattr(comm, comm_attr, None)
+                        extracted = self._extract_serial_from_usb_path(str(raw or ""))
+                        if extracted:
+                            self.machine_id = extracted
+                            return self.machine_id
+                    except Exception:
+                        pass
+
+        # 3. Serial port USB serial lookup (when connected over COM/tty)
+        clean_port = self.extract_clean_port(self.active_port or "")
+        if clean_port:
+            try:
+                import serial.tools.list_ports as lp
+                for p in lp.comports():
+                    if (p.device or "").strip().lower() == clean_port.lower():
+                        ser = (getattr(p, "serial_number", None) or "").strip()
+                        if ser:
+                            self.machine_id = ser
+                            return self.machine_id
+                        extracted = self._extract_serial_from_usb_path(getattr(p, "hwid", "") or "")
+                        if extracted:
+                            self.machine_id = extracted
+                            return self.machine_id
+            except Exception:
+                pass
+
+        # 4. Windows Registry LibUSB0 active device enumeration fallback
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\libusb0\Enum") as key:
+                    val, _ = winreg.QueryValueEx(key, "0")
+                    extracted = self._extract_serial_from_usb_path(str(val or ""))
+                    if extracted:
+                        self.machine_id = extracted
+                        return self.machine_id
+            except Exception:
+                pass
+
+        return self.machine_id
+
     def connect(self, port_name: str) -> Tuple[bool, str]:
         if not port_name or str(port_name).strip() in (
             "",
@@ -287,21 +419,27 @@ class BiohitInterface:
             "No Serial Ports Detected",
         ):
             self.active_port = None
+            self.machine_id = None
             self.is_initialized = False
             return False, "No hardware port selected. Please select a valid port from the dropdown."
 
         clean = self.extract_clean_port(port_name)
         self.active_port = clean
+        self.machine_id = None
 
         if "SIMULATION" in clean.upper():
-            return True, "Connected in Simulation Mode."
+            mid = self.retrieve_machine_id()
+            return True, f"Connected in Simulation Mode{f' (Machine ID: {mid})' if mid else ''}."
+
+        mid = self.retrieve_machine_id()
+        id_note = f" [Machine ID: {mid}]" if mid else ""
 
         if self.pipettor.hardware:
-            return True, f"Connected via native biohit module on {clean}."
+            return True, f"Connected via native biohit module on {clean}.{id_note}"
         elif not HAS_BIOHIT_DLL:
-            return True, f"Connected to {clean} (Simulated driver layer)."
+            return True, f"Connected to {clean} (Simulated driver layer).{id_note}"
 
-        return True, f"Connected to {clean}."
+        return True, f"Connected to {clean}.{id_note}"
 
     def initialize(self) -> Tuple[bool, str]:
         if not getattr(self, "active_port", None):
@@ -312,13 +450,17 @@ class BiohitInterface:
             try:
                 self.pipettor.hardware.initialize()
                 self.is_initialized = True
-                return True, f"Homed & Initialized via DLL on {self.active_port}."
+                mid = self.retrieve_machine_id()
+                id_note = f" [Machine ID: {mid}]" if mid else ""
+                return True, f"Homed & Initialized via DLL on {self.active_port}.{id_note}"
             except Exception as e:
                 self.is_initialized = False
                 return False, f"Initialization failed: {str(e)}"
         else:
             self.is_initialized = True
-            return True, f"Homed & Initialized on {self.active_port}."
+            mid = self.retrieve_machine_id()
+            id_note = f" [Machine ID: {mid}]" if mid else ""
+            return True, f"Homed & Initialized on {self.active_port}.{id_note}"
 
     def home_z_only(self, logger=None, reason: str = "") -> Tuple[bool, str]:
         """

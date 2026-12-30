@@ -99,9 +99,23 @@ class LIMSMasterApp:
         except AttributeError:
             pass
 
-        # Multi-Machine Profile Manager & Calibration Heights Isolation
+        # Multi-Machine Profile Manager & Local C:/ProgramData/Biohit Config Isolation
         self.profile_manager = MachineProfileManager
-        self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_1_8x1000"
+        self.detected_machine_id = None
+        had_persisted_cfg = (
+            MachineProfileManager.has_persisted_profile_id()
+            if MachineProfileManager and hasattr(MachineProfileManager, "has_persisted_profile_id")
+            else True
+        )
+        if MachineProfileManager and hasattr(MachineProfileManager, "ensure_startup_configs"):
+            startup_bundle = MachineProfileManager.ensure_startup_configs()
+            m_cfg = startup_bundle.get("machine_config") or {}
+            self.active_machine_id = m_cfg.get("machine_id") or MachineProfileManager.get_active_machine_id()
+            self.active_profile_id = m_cfg.get("profile_id") or MachineProfileManager.get_active_profile_id()
+        else:
+            self.active_profile_id = MachineProfileManager.get_active_profile_id() if MachineProfileManager else "machine_1_8x1000"
+            self.active_machine_id = self.active_profile_id
+        self._prompt_station_on_boot = not had_persisted_cfg
 
         prof_cfg = (PROFILE_CONFIGS or {}).get(self.active_profile_id, {})
         is_multi = prof_cfg.get("is_multichannel", True if ("8x" in self.active_profile_id or "10ul" in self.active_profile_id) else False)
@@ -137,10 +151,13 @@ class LIMSMasterApp:
         self.tip_rack_learned_offset = (0.0, 0.0)
         self.eight_ch_cal_offset = {"X": 0.0, "Y": 0.0, "Z": 0.0}
 
-        # Persistent Profile Heights & Depths Memory (GUI remembers active station heights)
-        self.calibrated_heights_file = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "calibrated_heights_8ch.json"
+        # Persistent Local Heights Memory (C:/ProgramData/Biohit on Windows so git pull never overwrites)
+        local_cfg_dir = (
+            MachineProfileManager.get_local_config_dir()
+            if MachineProfileManager and hasattr(MachineProfileManager, "get_local_config_dir")
+            else os.path.dirname(os.path.abspath(__file__))
         )
+        self.calibrated_heights_file = os.path.join(local_cfg_dir, "calibrated_heights_8ch.json")
         if MachineProfileManager:
             self.calibrated_heights = MachineProfileManager.load_profile(self.active_profile_id)
         else:
@@ -270,10 +287,9 @@ class LIMSMasterApp:
         self.root.update()
         self.emergency_reset()
 
-        # Prompt operator to identify and remember station on this computer if .machine_id is not yet set
-        if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "has_persisted_profile_id"):
-            if not self.profile_manager.has_persisted_profile_id():
-                self.root.after(350, lambda: self.action_select_machine_profile(is_initial_setup=True))
+        # Prompt operator to identify workstation on first launch if no local config existed
+        if getattr(self, "_prompt_station_on_boot", False):
+            self.root.after(350, lambda: self.action_select_machine_profile(is_initial_setup=True))
 
     def on_closing(self):
         self.telemetry_active = False
@@ -1901,7 +1917,7 @@ class LIMSMasterApp:
         if hasattr(self, '_update_protocol_dropdown'):
             self._update_protocol_dropdown()
 
-    def switch_pipettor_head(self, multichannel=None, quiet: bool = False, tip_volume: float = None, head_name: str = None, save_to_disk: bool = False):
+    def switch_pipettor_head(self, multichannel=None, quiet: bool = False, tip_volume: float = None, head_name: str = None, save_to_disk: bool = False, preserve_deck: bool = False):
         if getattr(self, 'is_running', False):
             messagebox.showwarning("Protocol Active", "Cannot switch pipettor head mode while a protocol is running.")
             return
@@ -1921,7 +1937,7 @@ class LIMSMasterApp:
         # Sync active machine profile calibrations for switched head mode
         if matching_pid and hasattr(self, 'profile_manager') and self.profile_manager:
             if save_to_disk:
-                self.profile_manager.set_active_profile_id(matching_pid)
+                self.profile_manager.set_active_profile_id(matching_pid, machine_id=getattr(self, "detected_machine_id", None))
             if matching_pid != getattr(self, 'active_profile_id', None):
                 self.active_profile_id = matching_pid
                 self.calibrated_heights = self.profile_manager.load_profile(matching_pid)
@@ -1936,7 +1952,7 @@ class LIMSMasterApp:
                     if float(self.calibrated_heights.get("plate96_dmso_dispense_z", 98.72)) in (75.0, 75.00, 68.43, 97.52):
                         self.calibrated_heights["plate96_dmso_dispense_z"] = 98.72
                     self.calibrated_heights.setdefault("plate96_dmso_dispense_z", 98.72)
-                if hasattr(self, 'apply_default_deck_for_profile'):
+                if not preserve_deck and hasattr(self, 'apply_default_deck_for_profile'):
                     self.apply_default_deck_for_profile(matching_pid)
 
         self._sync_hardware_state_to_ui(label, badge_txt, badge_bg, is_multi, target_vol)
@@ -3338,8 +3354,8 @@ class LIMSMasterApp:
         self.loaded_protocol_name = protocol_name
         if "300" in protocol_name.lower() or any("300" in str(s.get("label", "")).lower() or "300" in str(s.get("labware", "")).lower() for s in (loaded_sequence or [])):
             if getattr(self, "active_profile_id", "") != "machine_3_300ul":
-                self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
-            self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+                self.switch_machine_profile("machine_3_300ul", save_to_disk=True, preserve_deck=True)
+            self.switch_pipettor_head("300 µL Single-Channel", quiet=True, preserve_deck=True)
         self.workflow_sequence.clear()
         self.wf_box.delete(0, tk.END)
         for step in loaded_sequence:
@@ -3590,8 +3606,8 @@ class LIMSMasterApp:
         btn_f.pack(fill=tk.X, side=tk.BOTTOM)
 
         def on_confirm():
-            # 1. Switch pipettor head mode live if needed
-            self.switch_pipettor_head(pipettor_mode if pipettor_mode else is_multichannel, quiet=True)
+            # 1. Switch pipettor head mode live if needed (without wiping this protocol's deck setup)
+            self.switch_pipettor_head(pipettor_mode if pipettor_mode else is_multichannel, quiet=True, preserve_deck=True)
 
             # Apply any reservoir labware selections made via comboboxes
             for s_name, (c_var, c_map) in slot_combos.items():
@@ -4695,7 +4711,15 @@ class LIMSMasterApp:
             cleaned_wells.append(w)
 
         is_8ch = any(s.get("eight_ch_symmetric", False) for s in loaded_sequence) or "8-CH" in protocol_name or "8x1000" in protocol_name
-        self.switch_pipettor_head(is_8ch, quiet=True)
+        if is_8ch:
+            max_v = max((float(s.get("volume", 0.0) or 0.0) for s in loaded_sequence), default=1000.0)
+            target_head = "8-Channel Multi (1-10 µL)" if (max_v <= 50.0 and "10" in f"{protocol_name} {getattr(self, 'active_profile_id', '')}".lower()) else "8-Channel Multi (8×1000 µL)"
+        elif "300" in protocol_name.lower() or "300" in str(getattr(self, "active_profile_id", "") or "").lower() or "300" in str(getattr(self, "head_mode_var", tk.StringVar()).get()).lower():
+            target_head = "300 µL Single-Channel"
+        else:
+            target_head = str(getattr(self, "head_mode_var", tk.StringVar()).get() or "300 µL Single-Channel")
+        self.loaded_protocol_name = protocol_name
+        self.switch_pipettor_head(target_head, quiet=True, preserve_deck=True)
 
         eff_deck = dict(deck_setup or {})
         dmso_target_slot = "Slot_1"
@@ -4994,10 +5018,10 @@ class LIMSMasterApp:
             else:
                 self.lbl_head_init_status.config(text="⚠️ UNINITIALIZED", bg="#dc3545", fg="white")
 
-    def switch_machine_profile(self, profile_id: str, save_to_disk: bool = True):
+    def switch_machine_profile(self, profile_id: str, save_to_disk: bool = True, preserve_deck: bool = False):
         """
         Switches the active machine station profile (machine_1_8x1000, machine_2_1_10ul, machine_3_300ul).
-        Loads isolated hardware profile calibrations from config/machine_profiles/<id>/heights.json.
+        Loads isolated hardware profile calibrations from C:/ProgramData/Biohit/config.<machineId>.json.
         """
         if profile_id not in PROFILE_CONFIGS:
             # Check partial match
@@ -5015,7 +5039,7 @@ class LIMSMasterApp:
         self.active_profile_id = profile_id
         if self.profile_manager:
             if save_to_disk:
-                self.profile_manager.set_active_profile_id(profile_id)
+                self.profile_manager.set_active_profile_id(profile_id, machine_id=getattr(self, "detected_machine_id", None))
             self.calibrated_heights = self.profile_manager.load_profile(profile_id)
             self.calibrated_heights.setdefault("slot_xy_offsets", {})
             if "300" in profile_id:
@@ -5045,7 +5069,8 @@ class LIMSMasterApp:
         self.is_head_initialized = hw_ready
         self.initialized_head = profile_id if hw_ready else None
 
-        self.apply_default_deck_for_profile(profile_id)
+        if not preserve_deck:
+            self.apply_default_deck_for_profile(profile_id)
         self._sync_hardware_state_to_ui(head_label, badge_txt, badge_bg, prof_multi, target_vol)
         if hasattr(self, "draw_deck"):
             self.draw_deck()
@@ -9081,7 +9106,7 @@ class LIMSMasterApp:
             ("300" in getattr(self, "active_profile_id", ""))
             or ("300" in str(getattr(self, "current_protocol_file", "")).lower())
             or ("300" in str(getattr(self, "loaded_protocol_name", "")).lower())
-            or ("300" in str(getattr(self, "proto_workflow_var", tk.StringVar()).get()).lower())
+            or ("300" in str(getattr(self, "head_mode_var", tk.StringVar()).get()).lower())
             or ("300" in str(getattr(self, "proto_pipettor_var", tk.StringVar()).get()).lower())
             or any("300" in str(s.get("label", "")).lower() or "300" in str(s.get("labware", "")).lower() for s in self.workflow_sequence)
         )
@@ -9120,8 +9145,8 @@ class LIMSMasterApp:
 
         if is_300_run:
             if getattr(self, "active_profile_id", "") != "machine_3_300ul":
-                self.switch_machine_profile("machine_3_300ul", save_to_disk=True)
-            self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+                self.switch_machine_profile("machine_3_300ul", save_to_disk=True, preserve_deck=True)
+            self.switch_pipettor_head("300 µL Single-Channel", quiet=True, preserve_deck=True)
         else:
             # Ensure incompatible deck labware (e.g. a tip_rack left on Slot_4 EHM causing Z=12.97mm, or a plate96
             # left on Slot_3 Tip Rack causing X=243.81mm) is reconciled against step-declared labware before running
@@ -9178,11 +9203,11 @@ class LIMSMasterApp:
             elif not needs_8ch and self.lims.pipettor.multichannel:
                 max_v = max((float(s.get('volume', 0.0) or 0.0) for s in self.workflow_sequence), default=7.5)
                 if max_v <= 15.0:
-                    self.switch_pipettor_head("8-Channel Multi (1-10 µL)", quiet=True)
+                    self.switch_pipettor_head("8-Channel Multi (1-10 µL)", quiet=True, preserve_deck=True)
                 elif max_v <= 50.0:
-                    self.switch_pipettor_head("20 µL Single-Channel", quiet=True)
+                    self.switch_pipettor_head("20 µL Single-Channel", quiet=True, preserve_deck=True)
                 else:
-                    self.switch_pipettor_head("300 µL Single-Channel", quiet=True)
+                    self.switch_pipettor_head("300 µL Single-Channel", quiet=True, preserve_deck=True)
         has_mix_steps = any(int(s.get('mix_cycles', 0)) > 0 or s.get('action') == "Mix Well" for s in self.workflow_sequence)
         if has_mix_steps and not getattr(self, "headless_test_mode", False):
             self.enable_mixing_for_run = messagebox.askyesno(
@@ -10339,8 +10364,17 @@ class LIMSMasterApp:
             self.hw_stat_can.itemconfig(self.hw_led, fill="green")
             self.lbl_hw_stat.config(text=f"ONLINE ({clean_port})", foreground="green")
             self.is_head_initialized = True
-            self.initialized_head = self.active_profile_id
-            self.update_window_title()
+            hw_machine_id = None
+            if hasattr(self.lims.hw, "retrieve_machine_id"):
+                try:
+                    hw_machine_id = self.lims.hw.retrieve_machine_id()
+                except Exception:
+                    hw_machine_id = None
+            if hw_machine_id:
+                self.apply_detected_machine_config(hw_machine_id)
+            else:
+                self.initialized_head = self.active_profile_id
+                self.update_window_title()
             self.logger.info(f"✅ {m2}")
 
             # --- STARTUP INTERLOCK: Speed and Force Integration ---
@@ -10378,9 +10412,10 @@ class LIMSMasterApp:
                 except Exception:
                     pass
             self.start_telemetry()
+            id_line = f"\nMachine ID: {hw_machine_id}\nConfig: config.{MachineProfileManager.sanitize_machine_id(hw_machine_id)}.json" if hw_machine_id and getattr(self, "profile_manager", None) else ""
             messagebox.showinfo(
                 "Hardware Online",
-                f"Successfully connected and initialized!\n\nPort: {selected_port}\nStatus: ONLINE & HOMED"
+                f"Successfully connected and initialized!\n\nPort: {selected_port}\nStatus: ONLINE & HOMED{id_line}"
             )
         else:
             self.hw_stat_can.itemconfig(self.hw_led, fill="red")
@@ -10446,7 +10481,61 @@ class LIMSMasterApp:
                 return cand
         return "labware"
 
+    def apply_detected_machine_config(self, hardware_id: str) -> Optional[dict]:
+        """Bind a machine ID retrieved on connect to C:/ProgramData/Biohit/config.<id>.json and update config.json."""
+        if not hardware_id or not getattr(self, "profile_manager", None):
+            return None
+        info = self.profile_manager.register_connected_machine(
+            hardware_id=hardware_id,
+            current_profile_id=getattr(self, "active_profile_id", None),
+            current_heights=getattr(self, "calibrated_heights", None),
+        )
+        self.detected_machine_id = info["machine_id"]
+        self.active_machine_id = info["machine_id"]
+        has_loaded_protocol = bool(getattr(self, "workflow_sequence", None))
+        target_pid = info.get("profile_id") or self.active_profile_id
+        self.switch_machine_profile(target_pid, save_to_disk=True, preserve_deck=has_loaded_protocol)
+        if isinstance(info.get("heights"), dict) and info["heights"]:
+            self.calibrated_heights.update(info["heights"])
+        if not has_loaded_protocol and isinstance(info.get("deck_workspace"), dict) and info["deck_workspace"]:
+            tmp_ws = info["deck_workspace"]
+            try:
+                lw_dir = self.get_labware_dir()
+                self.lims.deck_slots.clear()
+                self.lims.deck_labware.clear()
+                self.placed_slots.clear()
+                self.unplaced_slots.clear()
+                for n, d in tmp_ws.items():
+                    if not isinstance(d, dict):
+                        continue
+                    slot = DeckSlot(n, d.get('x_abs', 0.0), d.get('y_abs', 0.0), d.get('width_mm', 127.8), d.get('height_mm', 85.5))
+                    slot.z_offset = d.get('z_offset', 0.0)
+                    self.lims.deck_slots[n] = slot
+                    (self.placed_slots if d.get('is_placed', False) else self.unplaced_slots).append(n)
+                    lab_file = d.get('labware_file')
+                    if lab_file:
+                        lp = os.path.join(lw_dir, lab_file)
+                        if os.path.exists(lp):
+                            self.lims.deck_labware[n] = Labware(lp)
+                            self.lims.deck_labware[n].source_file = lab_file
+                self.refresh_ui()
+                self.sync_deck_manager()
+            except Exception as e:
+                if hasattr(self, "logger"):
+                    self.logger.warning(f"Could not restore machine deck workspace: {e}")
+        self.initialized_head = self.active_profile_id
+        self.update_window_title()
+        if hasattr(self, "logger"):
+            action = "Loaded existing" if info.get("existed") else "Initialized new"
+            self.logger.info(f"[MACHINE ID] {action} config for '{info['machine_id']}' ({info['config_path']})")
+        return info
+
     def get_calibration_path(self, filename="deck_calibration.json"):
+        if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "get_local_config_dir"):
+            local_dir = self.profile_manager.get_local_config_dir()
+            local_cand = os.path.join(local_dir, filename)
+            if os.path.isfile(local_cand) or filename == "deck_calibration.json":
+                return local_cand
         script_dir = os.path.dirname(os.path.abspath(__file__))
         for cand in [
             os.path.join(script_dir, filename),
@@ -10582,6 +10671,28 @@ class LIMSMasterApp:
     def save_all(self):
         cal_path = self.get_calibration_path()
         self._serialize_workspace(cal_path)
+        if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "load_machine_config"):
+            try:
+                m_id = getattr(self, "detected_machine_id", None) or getattr(self, "active_machine_id", None) or getattr(self, "active_profile_id", None)
+                m_cfg = self.profile_manager.load_machine_config(m_id)
+                m_cfg["deck_workspace"] = {
+                    n: {
+                        "name": s.name,
+                        "x_abs": s.x_abs,
+                        "y_abs": s.y_abs,
+                        "width_mm": s.width_mm,
+                        "height_mm": s.height_mm,
+                        "z_offset": getattr(s, "z_offset", 0.0),
+                        "is_placed": n in self.placed_slots,
+                        "labware_file": getattr(self.lims.deck_labware.get(n), "source_file", None),
+                    }
+                    for n, s in self.lims.deck_slots.items()
+                }
+                m_cfg["calibrated_heights"] = dict(getattr(self, "calibrated_heights", {}) or {})
+                self.profile_manager.save_machine_config(m_cfg, machine_id=m_id, update_last_machine=True)
+            except Exception as e:
+                if hasattr(self, "logger"):
+                    self.logger.warning(f"Could not mirror deck workspace to machine config: {e}")
         self.logger.info(f"Workspace securely saved to {cal_path}")
         messagebox.showinfo("Success", f"Deck workspace saved securely to {cal_path}")
 
@@ -10817,10 +10928,11 @@ class LIMSMasterApp:
 
                         self.wf_box.insert(tk.END, msg)
 
+                    self.loaded_protocol_name = p_name
                     if is_8ch:
                         self._set_has_tip(False)
                         if not self.lims.pipettor.multichannel:
-                            self.switch_pipettor_head(True, quiet=True)
+                            self.switch_pipettor_head(True, quiet=True, preserve_deck=True)
 
                     self._sync_protocol_labware(loaded_sequence)
                     self.sync_deck_manager()

@@ -26,16 +26,39 @@ class BiohitHardware(HardwareInterface):
 
         self._connected: bool = False
         self._native_hardware: Optional[Any] = None
+        self.machine_id: Optional[str] = None
         self._current_x: float = 0.0
         self._current_y: float = 0.0
         self._current_z: float = 0.0
         self._has_tip: bool = False
+
+    def retrieve_machine_id(self) -> Optional[str]:
+        """Retrieve unique hardware machine ID from native Biohit driver or serial port."""
+        hw = self._native_hardware
+        if hw is not None:
+            for attr in ("machine_id", "hardware_id", "device_id", "serial_number", "serial"):
+                val = getattr(hw, attr, None)
+                if val and not callable(val) and str(val).strip():
+                    self.machine_id = str(val).strip()
+                    return self.machine_id
+            inst = getattr(hw, "_Pipettor__instrument", None) or getattr(hw, "_instrument", None)
+            ctrl = getattr(inst, "Control", None) if inst else getattr(hw, "Control", None)
+            if ctrl is not None:
+                try:
+                    ser = getattr(ctrl, "Serial", None)
+                    if ser and str(ser).strip() not in ("", "-1", "0"):
+                        self.machine_id = str(ser).strip()
+                        return self.machine_id
+                except Exception:
+                    pass
+        return self.machine_id
 
     def connect(self, port: Optional[str] = None) -> bool:
         try:
             from biohit_pipettor import Pipettor as NativePipettor
             self._native_hardware = NativePipettor()
             self._connected = True
+            self.retrieve_machine_id()
             return True
         except Exception as ex:
             logger.warning("Native biohit bridge unavailable (%s). Running in simulation fallback.", ex)

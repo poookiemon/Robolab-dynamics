@@ -78,14 +78,15 @@ class MachineProfileService:
     """Manages active machine profile and profile persistence on disk."""
 
     def __init__(self, profiles_dir: Optional[Path] = None):
-        self.profiles_dir = profiles_dir or (PathService.get_user_data_dir() / "config" / "machine_profiles")
+        self._explicit_profiles_dir = profiles_dir is not None
+        self.profiles_dir = profiles_dir or PathService.get_biohit_config_dir()
         self.profiles_dir.mkdir(parents=True, exist_ok=True)
         self.active_profile: MachineProfile = self.load_profile(
             StationIdentityService.resolve_station_profile_id()
         )
 
     def load_profile(self, profile_id: str) -> MachineProfile:
-        """Load profile by ID from disk or fallback to factory defaults."""
+        """Load profile by ID from config.<machineId>.json / heights.json or fallback to factory defaults."""
         preset = FACTORY_PROFILES.get(profile_id, FACTORY_PROFILES[StationIdentityService.DEFAULT_PROFILE_ID])
         head_data = preset["head"]
         head = HeadConfiguration(
@@ -98,15 +99,25 @@ class MachineProfileService:
 
         heights = dict(preset["calibrated_heights"])
 
-        # Check for disk override
-        heights_file = self.profiles_dir / profile_id / "heights.json"
-        if heights_file.exists():
-            try:
-                with open(heights_file, "r", encoding="utf-8") as f:
-                    disk_heights = json.load(f)
-                    heights.update(disk_heights)
-            except Exception as e:
-                logger.warning("Could not read heights from %s: %s", heights_file, e)
+        if self._explicit_profiles_dir:
+            heights_file = self.profiles_dir / profile_id / "heights.json"
+            if heights_file.exists():
+                try:
+                    with open(heights_file, "r", encoding="utf-8") as f:
+                        heights.update(json.load(f))
+                except Exception as e:
+                    logger.warning("Could not read heights from %s: %s", heights_file, e)
+        else:
+            m_cfg = self.profiles_dir / f"config.{StationIdentityService._sanitize_id(profile_id)}.json"
+            if m_cfg.exists():
+                try:
+                    with open(m_cfg, "r", encoding="utf-8") as f:
+                        raw = json.load(f)
+                        ch = raw.get("calibrated_heights") if isinstance(raw, dict) else None
+                        if isinstance(ch, dict):
+                            heights.update(ch)
+                except Exception as e:
+                    logger.warning("Could not read machine config %s: %s", m_cfg, e)
 
         profile = MachineProfile(
             id=profile_id,
@@ -119,13 +130,30 @@ class MachineProfileService:
     def save_profile(self, profile: Optional[MachineProfile] = None) -> None:
         """Save active profile calibrated heights to disk."""
         prof = profile or self.active_profile
-        p_dir = self.profiles_dir / prof.id
-        p_dir.mkdir(parents=True, exist_ok=True)
-        heights_file = p_dir / "heights.json"
+        if self._explicit_profiles_dir:
+            p_dir = self.profiles_dir / prof.id
+            p_dir.mkdir(parents=True, exist_ok=True)
+            heights_file = p_dir / "heights.json"
+            try:
+                with open(heights_file, "w", encoding="utf-8") as f:
+                    json.dump(prof.calibrated_heights, f, indent=2)
+                logger.info("Saved profile '%s' heights to %s", prof.id, heights_file)
+            except Exception as e:
+                logger.error("Failed to save profile: %s", e)
+            return
+
+        m_cfg_path = self.profiles_dir / f"config.{StationIdentityService._sanitize_id(prof.id)}.json"
         try:
-            with open(heights_file, "w", encoding="utf-8") as f:
-                json.dump(prof.calibrated_heights, f, indent=2)
-            logger.info("Saved profile '%s' heights to %s", prof.id, heights_file)
+            existing = {}
+            if m_cfg_path.exists():
+                existing = json.loads(m_cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(existing, dict):
+                existing = {}
+            existing["machine_id"] = StationIdentityService._sanitize_id(prof.id)
+            existing["profile_id"] = prof.id
+            existing["calibrated_heights"] = dict(prof.calibrated_heights)
+            m_cfg_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+            logger.info("Saved profile '%s' heights to %s", prof.id, m_cfg_path)
         except Exception as e:
             logger.error("Failed to save profile: %s", e)
 
