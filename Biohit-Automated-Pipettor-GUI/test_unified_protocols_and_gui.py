@@ -385,6 +385,42 @@ def test_gui_loading():
             z_ehm_s4 = app._calculate_z("Aspirate Media", app.lims.deck_labware["Slot_4"], "A1", "auto", 0.0, "Slot_4")
             assert abs(z_ehm_s4 - 35.48) < 1e-4, f"Finalized Slot_4 EHM depth altered! Got {z_ehm_s4}"
             print("PASS: Deck Setup Width/Height replaced with Aspirate Height (8 mm) & Adapter Height (60 mm); finalized depths untouched.")
+
+            # 10. Verify separate XY Speed (default 35%) and Z Speed (default 100%) controls & hardware speed isolation
+            assert hasattr(app, "speed_var") and hasattr(app, "z_speed_var"), "Separate XY/Z speed vars missing"
+            assert app.speed_var.get() == 35, f"Expected default XY speed 35%, got {app.speed_var.get()}"
+            assert app.z_speed_var.get() == 100, f"Expected default Z speed 100%, got {app.z_speed_var.get()}"
+
+            class _SpeedCaptureHw:
+                def __init__(self):
+                    self.x_speed = 0
+                    self.y_speed = 0
+                    self.z_speed = 0
+                    self.last_xy_speed_arg = None
+                def move_z(self, z, wait=True): pass
+                def move_xy(self, x, y, speed=None, wait=True):
+                    self.last_xy_speed_arg = speed
+
+            spd_hw = _SpeedCaptureHw()
+            prev_init = app.lims.hw.is_initialized
+            try:
+                app.lims.pipettor.hardware = spd_hw
+                app.lims.hw.is_initialized = True
+                app.lims.hw.move_to(100.0, 80.0, 20.0, speed=app.speed_var.get())
+                assert spd_hw.x_speed == 3 and spd_hw.y_speed == 3 and spd_hw.last_xy_speed_arg == 3, (
+                    f"Expected XY speed level 3 (35%), got x={spd_hw.x_speed}, y={spd_hw.y_speed}, arg={spd_hw.last_xy_speed_arg}"
+                )
+                assert spd_hw.z_speed == 9, f"Expected independent Z speed level 9 (100%), got z={spd_hw.z_speed}"
+
+                app.z_speed_var.set(55)
+                app.lims.hw.move_to(100.0, 80.0, 20.0, speed=app.speed_var.get())
+                assert spd_hw.x_speed == 3 and spd_hw.y_speed == 3
+                assert spd_hw.z_speed == 4, f"Expected Z speed level 4 (55%), got z={spd_hw.z_speed}"
+            finally:
+                app.lims.hw.is_initialized = prev_init
+                app.lims.pipettor.hardware = None
+                app.z_speed_var.set(100)
+            print("PASS: Separate XY Speed (35% -> Lvl 3/9) and Z Speed (100% -> Lvl 9/9) verified independently.")
         finally:
             app.lims.pipettor.hardware = None
             app.profile_manager._active_hardware_machine_id = None

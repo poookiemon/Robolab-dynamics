@@ -201,6 +201,7 @@ class BiohitInterface:
         self.is_initialized = False
         self.active_port: Optional[str] = None
         self.machine_id: Optional[str] = None
+        self.z_speed_pct: Optional[int] = None
         self.pipettor = pipettor if pipettor else Pipettor()
         self.limits = limits if limits else {"max_x_mm": 300.0, "max_y_mm": 300.0, "max_z_mm": 310.0}
         self.z_home_count: int = 0
@@ -640,17 +641,19 @@ class BiohitInterface:
                     pass
             return False, False
 
-    def move_to(self, x: float, y: float, z: float, speed: int = 50, clearance: bool = True):
+    def move_to(self, x: float, y: float, z: float, speed: int = 35, clearance: bool = True, z_speed: Optional[int] = None):
         safe_x = max(0.0, min(x, self.limits.get("max_x_mm", 300.0)))
         safe_y = max(0.0, min(y, self.limits.get("max_y_mm", 300.0)))
         safe_z = max(0.0, z)
 
         if self.is_initialized and self.pipettor.hardware:
-            hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+            xy_hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+            eff_z_pct = z_speed if z_speed is not None else self.z_speed_pct
+            z_hw_speed = max(1, min(9, int(((eff_z_pct if eff_z_pct is not None else speed) / 100.0) * 9)))
             try:
-                self.pipettor.hardware.x_speed = hw_speed
-                self.pipettor.hardware.y_speed = hw_speed
-                self.pipettor.hardware.z_speed = hw_speed
+                self.pipettor.hardware.x_speed = xy_hw_speed
+                self.pipettor.hardware.y_speed = xy_hw_speed
+                self.pipettor.hardware.z_speed = z_hw_speed
                 self.pipettor.hardware.tip_pickup_force = 20
 
                 self.pipettor.hardware.aspirate_speed = 1
@@ -664,7 +667,7 @@ class BiohitInterface:
             try:
                 if clearance: self.pipettor.hardware.move_z(0, wait=True)
                 try:
-                    self.pipettor.hardware.move_xy(safe_x, safe_y, speed=hw_speed, wait=True)
+                    self.pipettor.hardware.move_xy(safe_x, safe_y, speed=xy_hw_speed, wait=True)
                 except TypeError:
                     self.pipettor.hardware.move_xy(safe_x, safe_y, wait=True)
                 if z > 0: self.pipettor.hardware.move_z(safe_z, wait=True)

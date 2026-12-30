@@ -2043,17 +2043,70 @@ class LIMSMasterApp:
         )
         self.btn_profile_select.pack(side=tk.LEFT, padx=4)
 
-        f_speed = ttk.LabelFrame(self.tab_jog, text="Global Kinematic Speed (%)", padding=15)
+        f_speed = ttk.LabelFrame(self.tab_jog, text="Global Kinematic Speed (%)", padding=12)
         f_speed.pack(fill=tk.X, padx=20, pady=5)
-        self.speed_var = tk.IntVar(value=100)
-        speed_f = ttk.Frame(f_speed)
-        speed_f.pack(fill=tk.X, padx=100, pady=5)
-        ttk.Label(speed_f, text="Velocity:", width=10, font=("Arial", 11)).pack(side=tk.LEFT)
-        s_speed = ttk.Scale(speed_f, from_=1, to=100, variable=self.speed_var, orient='horizontal')
-        s_speed.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
-        l_speed = ttk.Label(speed_f, text="100%", width=8, font=("Arial", 11, "bold"))
-        l_speed.pack(side=tk.LEFT)
-        self.speed_var.trace_add("write", lambda *a, var=self.speed_var, lbl=l_speed: lbl.config(text=f"{var.get()}%"))
+        init_xy_spd, init_z_spd = (
+            self.profile_manager.get_kinematic_speeds(default_xy=35, default_z=100)
+            if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "get_kinematic_speeds")
+            else (35, 100)
+        )
+        self.speed_var = tk.IntVar(value=init_xy_spd)
+        self.xy_speed_var = self.speed_var
+        self.z_speed_var = tk.IntVar(value=init_z_spd)
+        if getattr(self, "lims", None) and getattr(self.lims, "hw", None):
+            self.lims.hw.z_speed_pct = init_z_spd
+
+        def _fmt_spd(pct_val):
+            p = max(1, min(100, int(round(float(pct_val)))))
+            lvl = max(1, min(9, int((p / 100.0) * 9)))
+            return f"{p}% (Lvl {lvl}/9)"
+
+        def _on_xy_speed_change(*_):
+            try:
+                l_xy_speed.config(text=_fmt_spd(self.speed_var.get()))
+            except Exception:
+                pass
+
+        def _on_z_speed_change(*_):
+            try:
+                zp = max(1, min(100, int(round(float(self.z_speed_var.get())))))
+                l_z_speed.config(text=_fmt_spd(zp))
+                if getattr(self, "lims", None) and getattr(self.lims, "hw", None):
+                    self.lims.hw.z_speed_pct = zp
+            except Exception:
+                pass
+
+        def _persist_speeds(_event=None):
+            if getattr(self, "profile_manager", None) and hasattr(self.profile_manager, "set_kinematic_speeds"):
+                try:
+                    self.profile_manager.set_kinematic_speeds(
+                        xy_speed=self.speed_var.get(),
+                        z_speed=self.z_speed_var.get(),
+                    )
+                except Exception:
+                    pass
+
+        self._persist_kinematic_speeds = _persist_speeds
+
+        xy_speed_f = ttk.Frame(f_speed)
+        xy_speed_f.pack(fill=tk.X, padx=80, pady=(2, 3))
+        ttk.Label(xy_speed_f, text="XY Speed:", width=11, font=("Arial", 10, "bold")).pack(side=tk.LEFT)
+        s_xy_speed = ttk.Scale(xy_speed_f, from_=1, to=100, variable=self.speed_var, orient='horizontal')
+        s_xy_speed.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        s_xy_speed.bind("<ButtonRelease-1>", _persist_speeds)
+        l_xy_speed = ttk.Label(xy_speed_f, text=_fmt_spd(init_xy_spd), width=14, font=("Arial", 10, "bold"))
+        l_xy_speed.pack(side=tk.LEFT)
+        self.speed_var.trace_add("write", _on_xy_speed_change)
+
+        z_speed_f = ttk.Frame(f_speed)
+        z_speed_f.pack(fill=tk.X, padx=80, pady=(2, 2))
+        ttk.Label(z_speed_f, text="Z Speed:", width=11, font=("Arial", 10, "bold")).pack(side=tk.LEFT)
+        s_z_speed = ttk.Scale(z_speed_f, from_=1, to=100, variable=self.z_speed_var, orient='horizontal')
+        s_z_speed.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        s_z_speed.bind("<ButtonRelease-1>", _persist_speeds)
+        l_z_speed = ttk.Label(z_speed_f, text=_fmt_spd(init_z_spd), width=14, font=("Arial", 10, "bold"))
+        l_z_speed.pack(side=tk.LEFT)
+        self.z_speed_var.trace_add("write", _on_z_speed_change)
 
         f_jog = ttk.LabelFrame(self.tab_jog, text="Position Calibration Sliders", padding=15)
         f_jog.pack(fill=tk.BOTH, expand=True, padx=20, pady=5)
@@ -2157,7 +2210,21 @@ class LIMSMasterApp:
         try:
             return float(self.speed_var.get())
         except Exception:
-            return 1500.0
+            return 35.0
+
+    def _safe_get_z_speed(self):
+        try:
+            if hasattr(self, "z_speed_var"):
+                return float(self.z_speed_var.get())
+            return float(self.speed_var.get())
+        except Exception:
+            return 100.0
+
+    def _hw_xy_speed(self) -> int:
+        return max(1, min(9, int((self._safe_get_speed() / 100.0) * 9)))
+
+    def _hw_z_speed(self) -> int:
+        return max(1, min(9, int((self._safe_get_z_speed() / 100.0) * 9)))
 
     def _execute_jog_move(self, ax=None):
         x = self._safe_get_jog("X")
@@ -2184,11 +2251,12 @@ class LIMSMasterApp:
             try:
                 hw = self.lims.pipettor.hardware
                 if hw:
-                    hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+                    xy_hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+                    z_hw_speed = self._hw_z_speed()
                     try:
-                        hw.x_speed = hw_speed
-                        hw.y_speed = hw_speed
-                        hw.z_speed = hw_speed
+                        hw.x_speed = xy_hw_speed
+                        hw.y_speed = xy_hw_speed
+                        hw.z_speed = z_hw_speed
                     except Exception:
                         pass
 
@@ -2294,11 +2362,12 @@ class LIMSMasterApp:
         try:
             hw = self.lims.pipettor.hardware
             if hw:
-                hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+                xy_hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+                z_hw_speed = self._hw_z_speed()
                 try:
-                    hw.x_speed = hw_speed
-                    hw.y_speed = hw_speed
-                    hw.z_speed = hw_speed
+                    hw.x_speed = xy_hw_speed
+                    hw.y_speed = xy_hw_speed
+                    hw.z_speed = z_hw_speed
                 except Exception:
                     pass
 
@@ -6869,7 +6938,7 @@ class LIMSMasterApp:
             time.sleep(1.0)
             return max(0.0, safe_limit_z - 15.0)
 
-        hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9))) if hasattr(self, 'speed_var') else 7
+        hw_speed = self._hw_z_speed() if hasattr(self, '_hw_z_speed') else 7
         saved_z_speed = getattr(hw, 'z_speed', hw_speed)
         try:
             # Set responsive probe speed (probe at speed 5-7 instead of crawling at 3)
@@ -8242,7 +8311,7 @@ class LIMSMasterApp:
                 extra_press = float(self.calibrated_heights.get("tip_10ul_extra_press_mm", self.calibrated_heights.get("tip_pickup_extra_press_mm", 2.50)))
                 valid_collar_min = 48.0
                 valid_collar_max = max(74.0, collar_z + 8.0)
-                hw_speed = max(1, min(9, int((speed / 100.0) * 9)))
+                hw_speed = self._hw_z_speed()
 
                 self.logger.info(
                     f"[M2_STEP_TEST] Picking up 8 tips at {tip_slot} {tip_well} "
@@ -8502,7 +8571,7 @@ class LIMSMasterApp:
                 self.root.after(0, lambda: self.has_tip_var.set(True))
                 if self.lims.pipettor.hardware:
                     try:
-                        hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
+                        hw_speed = self._hw_z_speed()
                         self.lims.pipettor.hardware.z_speed = hw_speed
                         self.lims.pipettor.hardware.move_z(0)
                     except Exception:
@@ -8512,7 +8581,7 @@ class LIMSMasterApp:
                 self.logger.warning(f"Well {current_well} empty or passed. Tracking to next well...")
                 if self.lims.pipettor.hardware:
                     try:
-                        hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
+                        hw_speed = self._hw_z_speed()
                         self.lims.pipettor.hardware.z_speed = hw_speed
                         self.lims.pipettor.hardware.move_z(0)
                     except Exception:
@@ -9687,7 +9756,7 @@ class LIMSMasterApp:
                             valid_collar_min = 48.0
                             valid_collar_max = max(90.5, min(97.5, pickup_limit - 0.4))
 
-                        hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
+                        hw_speed = self._hw_z_speed()
                         labware_obj = self.lims.deck_labware.get(slot_name)
 
                         tip_rack_model = None
@@ -9926,7 +9995,7 @@ class LIMSMasterApp:
                             + (f" (8-ch 1000 µL tip compensation -{self.EIGHT_CH_TIP_Z_COMP_MM:.1f} mm)" if is_8ch and not is_already_cal and mode != "manual" and not (action == "Discard Tip" and step.get('discard_z_override') is not None) else "")
                             + (f" (8-ch direct physical calibration: {tz:.2f}mm)" if is_8ch and is_already_cal else ""))
 
-                        hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
+                        hw_speed = self._hw_z_speed()
                         if self.lims.pipettor.hardware:
                             try:
                                 self.lims.pipettor.hardware.z_speed = hw_speed
@@ -10223,7 +10292,7 @@ class LIMSMasterApp:
                                     )
 
                             safe_tz = min(float(tz), 102.0)
-                            hw_speed = max(1, min(9, int((self.speed_var.get() / 100.0) * 9)))
+                            hw_speed = self._hw_z_speed()
                             try:
                                 self.lims.pipettor.hardware.z_speed = hw_speed
                             except Exception:

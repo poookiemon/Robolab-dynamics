@@ -269,10 +269,14 @@ def test_time_estimation():
         {"action": "Discard Tip", "slot": "Slot_2", "well": "A3"}
     ]
     
-    t_est = app.estimate_workflow_time(test_sequence)
-    print(f"Estimated time for 4-step protocol with 2x mixing: {t_est:.1f} seconds")
-    # Expected time should be around 25-35s realistically
-    assert 20.0 <= t_est <= 45.0, f"Estimated time {t_est}s outside expected realistic physical bounds (20-45s)"
+    t_est_35 = app.estimate_workflow_time(test_sequence)
+    print(f"Estimated time for 4-step protocol with 2x mixing (XY=35%): {t_est_35:.1f} seconds")
+    assert 25.0 <= t_est_35 <= 60.0, f"Estimated time {t_est_35}s at 35% XY outside expected bounds (25-60s)"
+    app.speed_var.set(100)
+    t_est_100 = app.estimate_workflow_time(test_sequence)
+    print(f"Estimated time for 4-step protocol with 2x mixing (XY=100%): {t_est_100:.1f} seconds")
+    assert 20.0 <= t_est_100 <= 45.0, f"Estimated time {t_est_100}s at 100% XY outside expected bounds (20-45s)"
+    assert t_est_35 > t_est_100, f"Expected 35% XY ({t_est_35}s) to be slower than 100% XY ({t_est_100}s)"
     root.destroy()
     print("PASS: Physics-based time estimation verified.")
 

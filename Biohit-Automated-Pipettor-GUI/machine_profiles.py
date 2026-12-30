@@ -497,6 +497,30 @@ class MachineProfileManager:
         return cleaned
 
     @classmethod
+    def get_kinematic_speeds(cls, default_xy: int = 35, default_z: int = 100):
+        """Return saved (xy_speed_pct, z_speed_pct) from C:/ProgramData/Biohit/config.json."""
+        cfg = cls.load_main_config()
+        try:
+            xy = int(round(float(cfg.get("xy_speed_pct", default_xy))))
+        except Exception:
+            xy = int(default_xy)
+        try:
+            z = int(round(float(cfg.get("z_speed_pct", default_z))))
+        except Exception:
+            z = int(default_z)
+        return max(1, min(100, xy)), max(1, min(100, z))
+
+    @classmethod
+    def set_kinematic_speeds(cls, xy_speed: Optional[int] = None, z_speed: Optional[int] = None):
+        """Persist (xy_speed_pct, z_speed_pct) locally in C:/ProgramData/Biohit/config.json."""
+        cfg = cls.load_main_config()
+        if xy_speed is not None:
+            cfg["xy_speed_pct"] = max(1, min(100, int(round(float(xy_speed)))))
+        if z_speed is not None:
+            cfg["z_speed_pct"] = max(1, min(100, int(round(float(z_speed)))))
+        cls.save_main_config(cfg)
+
+    @classmethod
     def get_display_name(cls, profile_id: Optional[str] = None) -> str:
         pid = profile_id or cls.get_active_profile_id()
         return PROFILE_CONFIGS.get(pid, {}).get("display_name", pid)
